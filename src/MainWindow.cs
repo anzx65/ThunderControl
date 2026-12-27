@@ -25,7 +25,7 @@ namespace ThunderControl
         private readonly List<string> _logs = new List<string>();
         private readonly bool _startInTray;
         private readonly System.Threading.EventWaitHandle _showEvent;
-        private System.Threading.CancellationTokenSource _ipcCts;
+        private volatile bool _ipcStopping;
 
         private Forms.NotifyIcon _trayIcon;
         private Forms.ToolStripMenuItem _trayAutoPlanItem;
@@ -76,20 +76,27 @@ namespace ThunderControl
         // LED page controls
         private ModernToggle _ledSyncToggle;
         private readonly Border[] _ledPreviewZones = new Border[5];
-        private readonly Border[] _ledModeBtns = new Border[5];
-        private readonly int[] _ledModeCodes = { 0, 1, 3, 6, 7 };
-        private readonly string[] _ledModeNames = { "关闭", "常亮", "呼吸", "炫彩循环", "氛围灯" };
+        private readonly Border[] _ledModeBtns = new Border[4];
+        private readonly int[] _ledModeCodes = { 0, 1, 3, 7 };
+        private readonly string[] _ledModeNames = { "关闭", "常亮", "呼吸", "氛围灯" };
         private Slider _ledBrightSlider, _ledRSlider, _ledGSlider, _ledBSlider;
-        private TextBlock _ledBrightVal, _ledHexVal;
+        private TextBlock _ledBrightVal, _ledHexVal, _ledStatusText;
+        private DispatcherTimer _ledDebounceTimer;
+        private readonly object _ledWorkerLock = new object();
+        private LedConfig _pendingLedSnapshot;
+        private bool _pendingLedForce;
+        private bool _pendingLedToast;
+        private bool _ledWorkerBusy;
         private int _selectedLedZone = 0; // 0=KB1,1=KB2,2=KB3,3=Logo,4=Trunk
         private readonly Border[] _ledZoneBtns = new Border[5];
         private bool _suppressLedEvents;
 
         // Settings page controls
-        private TextBlock _diagText, _logBox;
-        private ModernToggle _autoStartToggle, _minToTrayToggle;
+        private TextBlock _diagText, _logBox, _updateStatusText;
+        private ModernToggle _autoStartToggle, _minToTrayToggle, _autoUpdateToggle;
         private ComboBox _pollBox;
         private TextBlock _ddsInfoText, _hsrInfoText;
+        private readonly Border[] _ddsModeBtns = new Border[3];
 
         public MainWindow(bool startInTray, System.Threading.EventWaitHandle showEvent = null)
         {
@@ -116,6 +123,7 @@ namespace ThunderControl
             ResizeMode = ResizeMode.CanResize;
             Background = Theme.BgBase;
             FontFamily = Theme.UiFont;
+            ApplyWindowIcon();
 
             ApplyDarkStyles();
 
@@ -181,28 +189,92 @@ namespace ThunderControl
                 WindowState = WindowState.Minimized;
                 Hide();
             }
+
+            // Silent background GitHub Releases update check (3s after launch)
+            if (_cfg.AutoCheckUpdates)
+            {
+                var delay = new DispatcherTimer { Interval = TimeSpan.FromSeconds(3) };
+                delay.Tick += (s2, e2) =>
+                {
+                    delay.Stop();
+                    RunUpdateCheck(false);
+                };
+                delay.Start();
+            }
+        }
+
+        private void RunUpdateCheck(bool manual)
+        {
+            if (manual && _updateStatusText != null)
+            {
+                _updateStatusText.Text = "正在检查 GitHub 最新版本...";
+                _updateStatusText.Foreground = Theme.Cyan;
+            }
+
+            UpdateChecker.CheckAsync((info, err) =>
+            {
+                Dispatcher.BeginInvoke(new Action(() =>
+                {
+                    if (info == null)
+                    {
+                        string msg = err ?? "检查更新失败";
+                        AppendLog("版本检测: " + msg);
+                        if (_updateStatusText != null)
+                        {
+                            _updateStatusText.Text = "当前版本 " + UpdateChecker.GetCurrentVersionString() + " · " + msg;
+                            _updateStatusText.Foreground = Theme.Amber;
+                        }
+                        if (manual) ShowToast(msg);
+                        return;
+                    }
+
+                    if (info.HasUpdate)
+                    {
+                        string found = "发现新版本 " + info.TagName + "（当前 " + UpdateChecker.GetCurrentVersionString() + "）";
+                        AppendLog("版本检测: " + found);
+                        if (_updateStatusText != null)
+                        {
+                            _updateStatusText.Text = found;
+                            _updateStatusText.Foreground = Theme.Cyan;
+                        }
+                        // Show update prompt dialog asking user whether to update
+                        var dlg = new UpdateDialog(info);
+                        if (IsVisible) dlg.Owner = this;
+                        dlg.ShowDialog();
+                        if (dlg.ShouldExitForUpdate)
+                        {
+                            _forceExit = true;
+                            Close();
+                        }
+                    }
+                    else
+                    {
+                        string latest = "已是最新版本（" + UpdateChecker.GetCurrentVersionString() + "）";
+                        AppendLog("版本检测: " + latest);
+                        if (_updateStatusText != null)
+                        {
+                            _updateStatusText.Text = latest;
+                            _updateStatusText.Foreground = Theme.Emerald;
+                        }
+                        if (manual) ShowToast(latest);
+                    }
+                }));
+            });
         }
 
         private void StartShowSignalListener()
         {
             if (_showEvent == null) return;
-            _ipcCts = new System.Threading.CancellationTokenSource();
-            var token = _ipcCts.Token;
-            var handles = new System.Threading.WaitHandle[] { _showEvent, token.WaitHandle };
+            _ipcStopping = false;
             System.Threading.ThreadPool.QueueUserWorkItem(_ =>
             {
-                while (!token.IsCancellationRequested)
+                while (!_ipcStopping)
                 {
                     try
                     {
-                        int idx = System.Threading.WaitHandle.WaitAny(handles);
-                        if (idx == 0)
+                        if (_showEvent.WaitOne(500) && !_ipcStopping)
                         {
                             Dispatcher.BeginInvoke(new Action(RestoreFromTray));
-                        }
-                        else
-                        {
-                            break;
                         }
                     }
                     catch
@@ -458,7 +530,8 @@ namespace ThunderControl
             {
                 _logs.Add(line);
                 if (_logs.Count > 120) _logs.RemoveAt(0);
-                if (_logBox != null)
+                // Only rebuild TextBlock layout when the Settings/Log page is actually visible
+                if (_logBox != null && _currentPage == 4)
                 {
                     _logBox.Text = string.Join("\n", _logs);
                 }
@@ -591,7 +664,7 @@ namespace ThunderControl
             });
             brand.Children.Add(new TextBlock
             {
-                Text = "v1.0",
+                Text = UpdateChecker.GetCurrentVersionString(),
                 FontSize = 10.5,
                 Foreground = Theme.TextMuted,
                 Margin = new Thickness(8, 1, 0, 0),
@@ -755,7 +828,13 @@ namespace ThunderControl
                 ((TextBlock)sp.Children[1]).Foreground = active ? Theme.TextPrimary : Theme.TextSecondary;
             }
             if (idx == 1) RefreshPowerSchemes();
-            if (idx == 4) { RefreshOfficialConflictBanner(); UpdateDiagnosticsPanel(); }
+            if (idx == 4)
+            {
+                RefreshOfficialConflictBanner();
+                _wmi.RefreshDisplayStatus();
+                UpdateDiagnosticsPanel();
+                if (_logBox != null) _logBox.Text = string.Join("\n", _logs);
+            }
         }
 
         private Border BuildConflictBanner()
@@ -1419,6 +1498,9 @@ namespace ThunderControl
             }
             sp.Children.Add(UiFactory.MakeCard(previewGrid, new Thickness(14), new Thickness(0, 16, 0, 0)));
 
+            _ledDebounceTimer = new DispatcherTimer { Interval = TimeSpan.FromMilliseconds(45) };
+            _ledDebounceTimer.Tick += (s, e) => { _ledDebounceTimer.Stop(); _cfg.Save(); PushLedToHardware(false); };
+
             // Mode & sync card
             var ctrlStack = new StackPanel();
             _ledSyncToggle = new ModernToggle { AccentColor = Theme.CyanColor };
@@ -1427,45 +1509,69 @@ namespace ThunderControl
                 _cfg.Led.SyncAllZones = val;
                 _cfg.Save();
                 UpdateLedPreview();
+                ScheduleLedApply();
             };
-            ctrlStack.Children.Add(UiFactory.MakeSettingRow("同步全部灯区", "关闭后可分别为键盘三区、Logo、灯带设置不同颜色", _ledSyncToggle));
+            ctrlStack.Children.Add(UiFactory.MakeSettingRow("同步全部灯区", "关闭后可分别为键盘三区、Logo、灯带设置不同颜色（调整时自动实时下发）", _ledSyncToggle));
 
             ctrlStack.Children.Add(new TextBlock { Text = "灯效模式", FontSize = 12.5, FontWeight = FontWeights.SemiBold, Foreground = Theme.TextSecondary, Margin = new Thickness(0, 14, 0, 8) });
-            var modeRow = new StackPanel { Orientation = Orientation.Horizontal };
+            var modeRow = new WrapPanel { Orientation = Orientation.Horizontal };
             for (int i = 0; i < _ledModeCodes.Length; i++)
             {
                 int idx = i;
                 var b = UiFactory.MakeButton(_ledModeNames[i], Theme.CyanColor, () =>
                 {
                     _cfg.Led.Mode = _ledModeCodes[idx];
+                    if (_cfg.Led.Mode != 0 && (_cfg.Led.Brightness < 0 || _cfg.Led.Brightness > 2))
+                    {
+                        _cfg.Led.Brightness = 2;
+                        _suppressLedEvents = true;
+                        _ledBrightSlider.Value = 2;
+                        _ledBrightVal.Text = FormatLedBrightness(2);
+                        _suppressLedEvents = false;
+                    }
                     _cfg.Save();
                     UpdateLedModeBtns();
                     UpdateLedPreview();
+                    ScheduleLedApply();
                 });
-                b.Margin = new Thickness(i == 0 ? 0 : 8, 0, 0, 0);
+                b.Margin = new Thickness(0, 0, 8, 6);
                 _ledModeBtns[i] = b;
                 modeRow.Children.Add(b);
             }
             ctrlStack.Children.Add(modeRow);
+            ctrlStack.Children.Add(new TextBlock
+            {
+                Text = "注: 全部 4 种模式均由笔记本 EC 硬件驱动（亮度 0=5% / 1=50% / 2=100%）。「氛围灯」为平滑渐变效果。",
+                FontSize = 11,
+                Foreground = Theme.TextMuted,
+                Margin = new Thickness(0, 6, 0, 0),
+                TextWrapping = TextWrapping.Wrap
+            });
 
-            // Brightness
-            var bGrid = new Grid { Margin = new Thickness(0, 16, 0, 0) };
+            // Brightness (official 3-level scale: 0=5%, 1=50%, 2=100%)
+            var bGrid = new Grid { Margin = new Thickness(0, 14, 0, 0) };
             bGrid.ColumnDefinitions.Add(new ColumnDefinition { Width = new GridLength(80) });
             bGrid.ColumnDefinitions.Add(new ColumnDefinition { Width = new GridLength(1, GridUnitType.Star) });
-            bGrid.ColumnDefinitions.Add(new ColumnDefinition { Width = new GridLength(46) });
+            bGrid.ColumnDefinitions.Add(new ColumnDefinition { Width = new GridLength(68) });
             bGrid.Children.Add(new TextBlock { Text = "亮度等级", FontSize = 12.5, Foreground = Theme.TextSecondary, VerticalAlignment = VerticalAlignment.Center });
-            _ledBrightSlider = new Slider { Minimum = 0, Maximum = 5, TickFrequency = 1, IsSnapToTickEnabled = true, VerticalAlignment = VerticalAlignment.Center, Margin = new Thickness(10, 0, 10, 0) };
+            _ledBrightSlider = new Slider { Minimum = 0, Maximum = 2, TickFrequency = 1, IsSnapToTickEnabled = true, VerticalAlignment = VerticalAlignment.Center, Margin = new Thickness(10, 0, 10, 0) };
             _ledBrightSlider.ValueChanged += (s, e) =>
             {
                 if (_suppressLedEvents) return;
                 _cfg.Led.Brightness = (int)Math.Round(_ledBrightSlider.Value);
-                _ledBrightVal.Text = _cfg.Led.Brightness + " / 5";
+                if (_cfg.Led.Mode == 0)
+                {
+                    _cfg.Led.Mode = 1;
+                    UpdateLedModeBtns();
+                }
+                _ledBrightVal.Text = FormatLedBrightness(_cfg.Led.Brightness);
                 _cfg.Save();
                 UpdateLedPreview();
+                ScheduleLedApply();
             };
             Grid.SetColumn(_ledBrightSlider, 1);
             bGrid.Children.Add(_ledBrightSlider);
-            _ledBrightVal = new TextBlock { Text = "3 / 5", FontFamily = Theme.MonoFont, FontSize = 12.5, Foreground = Theme.TextPrimary, VerticalAlignment = VerticalAlignment.Center };
+            _ledBrightVal = new TextBlock { Text = "100%", FontFamily = Theme.MonoFont, FontSize = 12.5, Foreground = Theme.TextPrimary, VerticalAlignment = VerticalAlignment.Center };
             Grid.SetColumn(_ledBrightVal, 2);
             bGrid.Children.Add(_ledBrightVal);
             ctrlStack.Children.Add(bGrid);
@@ -1516,15 +1622,92 @@ namespace ThunderControl
             colorStack.Children.Add(MakeRgbRow("B", Theme.BlueColor, out _ledBSlider));
 
             var applyRow = new StackPanel { Orientation = Orientation.Horizontal, Margin = new Thickness(0, 14, 0, 0) };
-            applyRow.Children.Add(UiFactory.MakeButton("应用灯效到硬件", Theme.CyanColor, () =>
+            applyRow.Children.Add(UiFactory.MakeButton("应用灯效到硬件", Theme.CyanColor, () => PushLedToHardware(true), true));
+            _ledStatusText = new TextBlock
             {
-                bool ok = _wmi.ApplyLedConfig(_cfg.Led);
-                ShowToast(ok ? "灯效已下发到硬件" : "已保存灯效（当前未连接 WMI 硬件）");
-            }, true));
+                Text = "调整参数时会自动实时下发到硬件",
+                FontSize = 12,
+                Foreground = Theme.TextMuted,
+                VerticalAlignment = VerticalAlignment.Center,
+                Margin = new Thickness(14, 0, 0, 0)
+            };
+            applyRow.Children.Add(_ledStatusText);
             colorStack.Children.Add(applyRow);
             sp.Children.Add(UiFactory.MakeCard(colorStack, new Thickness(16), new Thickness(0, 14, 0, 0)));
 
             return sp;
+        }
+
+        private void ScheduleLedApply()
+        {
+            if (_ledDebounceTimer == null) return;
+            _ledDebounceTimer.Stop();
+            _ledDebounceTimer.Start();
+        }
+
+        private void PushLedToHardware(bool showToast)
+        {
+            // Snapshot config and dispatch on background thread with latest-wins coalescing
+            // so dragging RGB sliders stays buttery-smooth and never blocks the WPF UI thread.
+            var snap = new LedConfig
+            {
+                Mode = _cfg.Led.Mode,
+                Brightness = _cfg.Led.Brightness,
+                SyncAllZones = _cfg.Led.SyncAllZones,
+                Zone1Hex = _cfg.Led.Zone1Hex,
+                Zone2Hex = _cfg.Led.Zone2Hex,
+                Zone3Hex = _cfg.Led.Zone3Hex,
+                LogoHex = _cfg.Led.LogoHex,
+                TrunkHex = _cfg.Led.TrunkHex
+            };
+
+            lock (_ledWorkerLock)
+            {
+                _pendingLedSnapshot = snap;
+                _pendingLedForce = _pendingLedForce || showToast;
+                _pendingLedToast = _pendingLedToast || showToast;
+                if (_ledWorkerBusy) return;
+                _ledWorkerBusy = true;
+            }
+
+            System.Threading.ThreadPool.QueueUserWorkItem(_ =>
+            {
+                while (true)
+                {
+                    LedConfig cur;
+                    bool force, toast;
+                    lock (_ledWorkerLock)
+                    {
+                        cur = _pendingLedSnapshot;
+                        force = _pendingLedForce;
+                        toast = _pendingLedToast;
+                        _pendingLedSnapshot = null;
+                        _pendingLedForce = false;
+                        _pendingLedToast = false;
+                        if (cur == null)
+                        {
+                            _ledWorkerBusy = false;
+                            return;
+                        }
+                    }
+
+                    int okCnt, totCnt;
+                    bool ok = _wmi.ApplyLedConfig(cur, out okCnt, out totCnt, force);
+                    string msg = !_wmi.IsConnected
+                        ? "未连接 WMI 硬件，仅已保存配置"
+                        : (ok ? string.Format("已下发灯效 ({0}/{1} 区, 0x{2:X8})", okCnt, totCnt, LedConfig.PackLedData(cur.Mode, cur.Brightness, cur.Zone1Hex)) : "灯效下发失败");
+
+                    Dispatcher.BeginInvoke(new Action(() =>
+                    {
+                        if (_ledStatusText != null)
+                        {
+                            _ledStatusText.Text = msg;
+                            _ledStatusText.Foreground = ok ? Theme.Emerald : Theme.Amber;
+                        }
+                        if (toast) ShowToast(msg);
+                    }));
+                }
+            });
         }
 
         private UIElement MakeRgbRow(string ch, System.Windows.Media.Color accent, out Slider slider)
@@ -1595,7 +1778,6 @@ namespace ThunderControl
                     case 4: _cfg.Led.TrunkHex = hex; break;
                 }
             }
-            _cfg.Save();
             _ledHexVal.Text = hex;
             if (updateSliders)
             {
@@ -1606,6 +1788,7 @@ namespace ThunderControl
                 _suppressLedEvents = false;
             }
             UpdateLedPreview();
+            ScheduleLedApply();
         }
 
         private void UpdateLedModeBtns()
@@ -1618,9 +1801,16 @@ namespace ThunderControl
             }
         }
 
+        private static string FormatLedBrightness(int level)
+        {
+            if (level <= 0) return "5%";
+            if (level == 1) return "50%";
+            return "100%";
+        }
+
         private void UpdateLedPreview()
         {
-            byte alpha = _cfg.Led.Mode == 0 ? (byte)30 : (byte)(85 + _cfg.Led.Brightness * 34);
+            byte alpha = _cfg.Led.Mode == 0 ? (byte)30 : (byte)(_cfg.Led.Brightness == 0 ? 90 : (_cfg.Led.Brightness == 1 ? 170 : 255));
             for (int i = 0; i < 5; i++)
             {
                 byte r, g, b;
@@ -1678,22 +1868,41 @@ namespace ThunderControl
                 }
             };
             appStack.Children.Add(UiFactory.MakeSettingRow("监控采样间隔", "间隔越大占用越低（最小化到托盘时自动暂停 UI 重绘）", _pollBox, true));
+
+            _autoUpdateToggle = new ModernToggle { AccentColor = Theme.EmeraldColor };
+            _autoUpdateToggle.Toggled += val => { _cfg.AutoCheckUpdates = val; _cfg.Save(); };
+            appStack.Children.Add(UiFactory.MakeSettingRow("启动时自动检测 GitHub 更新", "仅在发现新版本时弹窗询问，静默检查不打扰日常使用", _autoUpdateToggle, true));
+
+            var updBtns = new StackPanel { Orientation = Orientation.Horizontal };
+            updBtns.Children.Add(UiFactory.MakeButton("检查更新", Theme.CyanColor, () => RunUpdateCheck(true), false));
+            var relPage = UiFactory.MakeButton("打开发布页", Theme.TextSecondaryColor, () => SystemIntegration.OpenProcessSafe(UpdateChecker.ReleasesPageUrl));
+            relPage.Margin = new Thickness(8, 0, 0, 0);
+            updBtns.Children.Add(relPage);
+            var updRow = UiFactory.MakeSettingRow("版本更新 (" + UpdateChecker.GetCurrentVersionString() + ")", "检查 GitHub Releases 最新版本", updBtns, true);
+            _updateStatusText = (TextBlock)((StackPanel)((Grid)updRow.Child).Children[0]).Children[1];
+            appStack.Children.Add(updRow);
             sp.Children.Add(UiFactory.MakeCard(appStack, new Thickness(16), new Thickness(0, 16, 0, 0)));
 
             // Display / GPU hardware capabilities
             var hwStack = new StackPanel();
             hwStack.Children.Add(new TextBlock { Text = "硬件扩展开关", FontSize = 14, FontWeight = FontWeights.Bold, Foreground = Theme.TextPrimary, Margin = new Thickness(0, 0, 0, 10) });
 
-            // Official DDS codes verified via LeishenCC: 1=Hybrid, 2=Discrete, 3=UMA
+            // Official DDS codes verified via LeishenCC & live RW_GMWMI: 1=Hybrid, 2=Discrete, 3=UMA
             var ddsBtns = new StackPanel { Orientation = Orientation.Horizontal };
-            ddsBtns.Children.Add(UiFactory.MakeButton("混合输出", Theme.CyanColor, () => { _wmi.SetDisplayMode(1); ShowToast("已发送 DDS 切换: 混合输出 (1)，部分机型需重启"); }));
-            var ddsDisc = UiFactory.MakeButton("独显直连", Theme.AmberColor, () => { _wmi.SetDisplayMode(2); ShowToast("已发送 DDS 切换: 独显直连 (2)，部分机型需重启"); });
-            ddsDisc.Margin = new Thickness(8, 0, 0, 0);
-            ddsBtns.Children.Add(ddsDisc);
-            var ddsUma = UiFactory.MakeButton("核显 UMA", Theme.BlueColor, () => { _wmi.SetDisplayMode(3); ShowToast("已发送 DDS 切换: 核显 UMA (3)，部分机型需重启"); });
-            ddsUma.Margin = new Thickness(8, 0, 0, 0);
-            ddsBtns.Children.Add(ddsUma);
-            var ddsRow = UiFactory.MakeSettingRow("显卡输出模式 (DDS / MUX)", "1=混合 / 2=独显直连 / 3=核显 UMA（仅支持硬件 MUX 机型生效）", ddsBtns);
+            _ddsModeBtns[0] = UiFactory.MakeButton("混合输出", Theme.CyanColor, () => { _wmi.SetDisplayMode(1); UpdateDisplayModeUi(); ShowToast("已发送 DDS 切换: 混合输出 (1)，部分机型需重启"); });
+            _ddsModeBtns[0].Tag = Theme.CyanColor;
+            _ddsModeBtns[1] = UiFactory.MakeButton("独显直连", Theme.AmberColor, () => { _wmi.SetDisplayMode(2); UpdateDisplayModeUi(); ShowToast("已发送 DDS 切换: 独显直连 (2)，部分机型需重启"); });
+            _ddsModeBtns[1].Tag = Theme.AmberColor;
+            _ddsModeBtns[1].Margin = new Thickness(8, 0, 0, 0);
+            _ddsModeBtns[2] = UiFactory.MakeButton("核显 UMA", Theme.BlueColor, () => { _wmi.SetDisplayMode(3); UpdateDisplayModeUi(); ShowToast("已发送 DDS 切换: 核显 UMA (3)，部分机型需重启"); });
+            _ddsModeBtns[2].Tag = Theme.BlueColor;
+            _ddsModeBtns[2].Margin = new Thickness(8, 0, 0, 0);
+            for (int di = 0; di < 3; di++)
+                _ddsModeBtns[di].MouseLeave += (s, e) => UpdateDisplayModeUi();
+            ddsBtns.Children.Add(_ddsModeBtns[0]);
+            ddsBtns.Children.Add(_ddsModeBtns[1]);
+            ddsBtns.Children.Add(_ddsModeBtns[2]);
+            var ddsRow = UiFactory.MakeSettingRow("显卡输出模式 (DDS / MUX)", "启动时自动读取当前模式（1=混合 / 2=独显直连 / 3=核显 UMA）", ddsBtns);
             _ddsInfoText = (TextBlock)((StackPanel)((Grid)ddsRow.Child).Children[0]).Children[1];
             hwStack.Children.Add(ddsRow);
 
@@ -1777,10 +1986,57 @@ namespace ThunderControl
             sb.AppendLine("配置文件: " + AppConfig.ConfigPath);
             _diagText.Text = sb.ToString().TrimEnd();
 
-            if (_ddsInfoText != null)
-                _ddsInfoText.Text = c.SupportDds ? "检测到硬件支持 DDS/MUX（当前值: " + c.DisplayStatus + "）" : "当前未检测到 DDS 支持标志（仍可手动测试）";
+            UpdateDisplayModeUi();
             if (_hsrInfoText != null)
                 _hsrInfoText.Text = c.SupportHsr ? "检测到硬件支持 HSR（当前值: " + c.HsrStatus + "）" : "当前未检测到 HSR 支持标志";
+        }
+
+        private static string FormatDisplayModeName(int mode)
+        {
+            switch (mode)
+            {
+                case 1: return "混合输出";
+                case 2: return "独显直连";
+                case 3: return "核显 UMA";
+                default: return "未知 (" + mode + ")";
+            }
+        }
+
+        private void UpdateDisplayModeUi()
+        {
+            var c = _wmi.Capabilities;
+            for (int i = 0; i < 3; i++)
+            {
+                if (_ddsModeBtns[i] == null) continue;
+                bool active = c.Connected && (c.DisplayStatus == i + 1);
+                var accent = (System.Windows.Media.Color)_ddsModeBtns[i].Tag;
+                _ddsModeBtns[i].Background = active ? Theme.AlphaBrush(accent, 215) : Theme.AlphaBrush(accent, 26);
+                _ddsModeBtns[i].BorderBrush = Theme.AlphaBrush(accent, active ? (byte)255 : (byte)110);
+                ((TextBlock)_ddsModeBtns[i].Child).Foreground = active ? System.Windows.Media.Brushes.White : new SolidColorBrush(accent);
+            }
+            if (_ddsInfoText != null)
+            {
+                if (!c.Connected)
+                {
+                    _ddsInfoText.Text = "未连接 WMI，无法检测当前显卡输出模式";
+                    _ddsInfoText.Foreground = Theme.TextSecondary;
+                }
+                else if (c.DisplayStatus >= 1 && c.DisplayStatus <= 3)
+                {
+                    string txt = "当前模式: " + FormatDisplayModeName(c.DisplayStatus) + " (" + c.DisplayStatus + ")";
+                    if (c.InitDisplayStatus >= 1 && c.InitDisplayStatus <= 3 && c.InitDisplayStatus != c.DisplayStatus)
+                        txt += "  ·  待生效: " + FormatDisplayModeName(c.InitDisplayStatus);
+                    if (!c.SupportDds)
+                        txt += "  ·  （固件未置 DDS 标志，仅作参考）";
+                    _ddsInfoText.Text = txt;
+                    _ddsInfoText.Foreground = Theme.Cyan;
+                }
+                else
+                {
+                    _ddsInfoText.Text = "未检测到有效显示模式标志 (返回值: " + c.DisplayStatus + ")";
+                    _ddsInfoText.Foreground = Theme.TextSecondary;
+                }
+            }
         }
 
         private void SyncAllControlsFromConfig()
@@ -1811,14 +2067,15 @@ namespace ThunderControl
                 UpdateMaxBoostBtn();
 
                 _ledSyncToggle.SetCheckedSilent(_cfg.Led.SyncAllZones);
-                _ledBrightSlider.Value = _cfg.Led.Brightness;
-                _ledBrightVal.Text = _cfg.Led.Brightness + " / 5";
+                _ledBrightSlider.Value = Math.Max(0, Math.Min(2, _cfg.Led.Brightness));
+                _ledBrightVal.Text = FormatLedBrightness(_cfg.Led.Brightness);
                 UpdateLedModeBtns();
                 SelectLedZone(0);
                 UpdateLedPreview();
 
                 _autoStartToggle.SetCheckedSilent(_cfg.StartWithWindows);
                 _minToTrayToggle.SetCheckedSilent(_cfg.MinimizeToTray);
+                if (_autoUpdateToggle != null) _autoUpdateToggle.SetCheckedSilent(_cfg.AutoCheckUpdates);
                 int[] pVals = { 1000, 1500, 2500, 5000 };
                 int pIdx = Array.IndexOf(pVals, _cfg.PollIntervalMs);
                 _pollBox.SelectedIndex = pIdx >= 0 ? pIdx : 1;
@@ -1835,18 +2092,49 @@ namespace ThunderControl
 
         // ==================== SYSTEM TRAY ====================
 
-        private void InitTrayIcon()
+        private void ApplyWindowIcon()
         {
-            _appIcon = SystemIntegration.CreateAppIcon(32);
             try
             {
                 using (var s = System.Reflection.Assembly.GetExecutingAssembly().GetManifestResourceStream("ThunderControl.ico"))
                 {
                     if (s != null)
-                        Icon = System.Windows.Media.Imaging.BitmapFrame.Create(s, System.Windows.Media.Imaging.BitmapCreateOptions.None, System.Windows.Media.Imaging.BitmapCacheOption.OnLoad);
+                    {
+                        var decoder = System.Windows.Media.Imaging.BitmapDecoder.Create(
+                            s,
+                            System.Windows.Media.Imaging.BitmapCreateOptions.None,
+                            System.Windows.Media.Imaging.BitmapCacheOption.OnLoad);
+                        var best = decoder.Frames.OrderByDescending(f => f.PixelWidth).FirstOrDefault();
+                        if (best != null)
+                        {
+                            best.Freeze();
+                            Icon = best;
+                            return;
+                        }
+                    }
                 }
             }
             catch { }
+
+            try
+            {
+                using (var ic = SystemIntegration.CreateAppIcon(48))
+                {
+                    if (ic != null)
+                    {
+                        var src = System.Windows.Interop.Imaging.CreateBitmapSourceFromHIcon(
+                            ic.Handle, Int32Rect.Empty, System.Windows.Media.Imaging.BitmapSizeOptions.FromEmptyOptions());
+                        src.Freeze();
+                        Icon = src;
+                    }
+                }
+            }
+            catch { }
+        }
+
+        private void InitTrayIcon()
+        {
+            _appIcon = SystemIntegration.CreateAppIcon(32);
             var menu = new Forms.ContextMenuStrip();
             menu.Items.Add("打开 ThunderControl", null, (s, e) => RestoreFromTray());
             menu.Items.Add(new Forms.ToolStripSeparator());
@@ -1907,9 +2195,11 @@ namespace ThunderControl
 
         private void OnWindowStateChanged(object sender, EventArgs e)
         {
-            if (WindowState == WindowState.Minimized && _cfg.MinimizeToTray)
+            // Keep minimized window visible in the taskbar so users can always find its icon.
+            // Only clicking the Close (X) button hides the app into the system tray when MinimizeToTray is enabled.
+            if (WindowState == WindowState.Normal)
             {
-                Hide();
+                ShowInTaskbar = true;
             }
         }
 
@@ -1923,8 +2213,9 @@ namespace ThunderControl
             }
             SystemEvents.PowerModeChanged -= OnSystemPowerModeChanged;
             _pollTimer.Stop();
-            if (_ipcCts != null) { try { _ipcCts.Cancel(); _ipcCts.Dispose(); } catch { } _ipcCts = null; }
+            _ipcStopping = true;
             if (_toastTimer != null) _toastTimer.Stop();
+            if (_ledDebounceTimer != null) _ledDebounceTimer.Stop();
             // Always hand fan control back to EC on exit so fans never stay stuck at last manual speed
             try { _fan.HandBackToEc(_wmi); } catch { }
             _cfg.Save();

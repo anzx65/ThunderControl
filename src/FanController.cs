@@ -7,13 +7,12 @@ namespace ThunderControl
     /// - Only writes 0xFB00/0x0205 when duty cycle changes, plus 300s keep-alive
     ///   (prevents starving EC hotkey tasks — real-hardware fix learned from huangzhuoyue/LeishenCC)
     /// - Uses 255 for SYS fan when machine has only 2 fans
-    /// - 20-minute safety timeout on 100% Max Boost
+    /// - No time limit on 100% Max Boost (stays active until manually toggled off or app exits)
     /// - Auto handback to BIOS after 5 consecutive SMI write failures
     /// </summary>
     public sealed class FanController
     {
         private const int KeepAliveSeconds = 300;
-        private const int BoostMaxMinutes = 20;
         private const int MaxConsecutiveFailures = 5;
 
         private int _sentCpu = -1;
@@ -26,7 +25,6 @@ namespace ThunderControl
         private bool _manualOpen;
         private bool _maxBoostActive;
         private bool _boostOpenedManual;
-        private DateTime _boostStart;
         private int _failCount;
 
         public int TargetCpuPercent { get; private set; }
@@ -47,7 +45,6 @@ namespace ThunderControl
             {
                 _boostOpenedManual = !_manualOpen;
                 _maxBoostActive = true;
-                _boostStart = DateTime.Now;
                 int sysVal = (wmi != null && wmi.Capabilities.Support3Fan) ? 100 : 255;
                 TargetCpuPercent = 100;
                 TargetGpuPercent = 100;
@@ -65,7 +62,7 @@ namespace ThunderControl
                         _sentAt = DateTime.Now;
                     }
                 }
-                Notify("强冷模式已开启（20 分钟安全上限）");
+                Notify("狂暴满速已开启（无时间限制，退出程序时自动交还 EC）");
             }
             else
             {
@@ -115,11 +112,6 @@ namespace ThunderControl
 
             if (_maxBoostActive)
             {
-                if ((DateTime.Now - _boostStart).TotalMinutes >= BoostMaxMinutes)
-                {
-                    SetMaxBoost(false, wmi);
-                    Notify("强冷已达 20 分钟安全上限，已自动退出");
-                }
                 return;
             }
 

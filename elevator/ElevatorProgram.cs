@@ -367,7 +367,11 @@ namespace ThunderControlElevator
                 using (var s = System.Reflection.Assembly.GetExecutingAssembly().GetManifestResourceStream("ThunderControl.ico"))
                 {
                     if (s != null)
-                        Icon = System.Windows.Media.Imaging.BitmapFrame.Create(s, System.Windows.Media.Imaging.BitmapCreateOptions.None, System.Windows.Media.Imaging.BitmapCacheOption.OnLoad);
+                    {
+                        var dec = System.Windows.Media.Imaging.BitmapDecoder.Create(s, System.Windows.Media.Imaging.BitmapCreateOptions.None, System.Windows.Media.Imaging.BitmapCacheOption.OnLoad);
+                        var best = dec.Frames.OrderByDescending(f => f.PixelWidth).FirstOrDefault();
+                        if (best != null) { best.Freeze(); Icon = best; }
+                    }
                 }
             }
             catch { }

@@ -18,7 +18,6 @@ namespace ThunderControl
         Off = 0,
         Static = 1,
         Breathing = 3,
-        ColorfulCycle = 6,
         Ambilight = 7
     }
 
@@ -57,8 +56,8 @@ namespace ThunderControl
     [DataContract]
     public sealed class LedConfig
     {
-        [DataMember] public int Mode { get; set; }          // 0=Off, 1=Static, 3=Breathing, 6=Cycle, 7=Ambilight
-        [DataMember] public int Brightness { get; set; }    // 0..5
+        [DataMember] public int Mode { get; set; }          // 0=Off, 1=Static, 3=Breathing, 7=Ambilight
+        [DataMember] public int Brightness { get; set; }    // 0=5%, 1=50%, 2=100% (verified on ControlCenter 3.0.0.42 / SKU 56)
         [DataMember] public bool SyncAllZones { get; set; }
         [DataMember] public string Zone1Hex { get; set; }   // #RRGGBB
         [DataMember] public string Zone2Hex { get; set; }
@@ -71,7 +70,7 @@ namespace ThunderControl
             return new LedConfig
             {
                 Mode = (int)LedMode.Static,
-                Brightness = 3,
+                Brightness = 2,
                 SyncAllZones = true,
                 Zone1Hex = "#00D4FF",
                 Zone2Hex = "#00D4FF",
@@ -86,7 +85,9 @@ namespace ThunderControl
             byte r = 0, g = 212, b = 255;
             TryParseHex(hexColor, out r, out g, out b);
             uint m = (uint)(Math.Max(0, Math.Min(15, mode)) & 0x0F);
-            uint br = (uint)(Math.Max(0, Math.Min(5, brightness)) & 0x0F);
+            // ControlCenter 3.0.0.42 uses 3 brightness levels: 0=5%, 1=50%, 2=100%
+            // Sending values > 2 causes some ECs (e.g. SKU 56) to flash once and turn off!
+            uint br = (uint)Math.Max(0, Math.Min(2, brightness));
             return (m << 28) | (br << 24) | ((uint)r << 16) | ((uint)g << 8) | b;
         }
 
@@ -137,7 +138,14 @@ namespace ThunderControl
         [DataMember] public bool MinimizeToTray { get; set; }
         [DataMember] public bool StartMinimizedToTray { get; set; }
         [DataMember] public bool ApplyHardwareModeOnBoot { get; set; }
+        [DataMember] public bool AutoCheckUpdates { get; set; }
         [DataMember] public int PollIntervalMs { get; set; }
+
+        [OnDeserializing]
+        private void OnDeserializing(StreamingContext ctx)
+        {
+            AutoCheckUpdates = true;
+        }
 
         public static string ConfigDir
         {
@@ -182,6 +190,7 @@ namespace ThunderControl
                 StartWithWindows = false,
                 MinimizeToTray = true,
                 StartMinimizedToTray = false,
+                AutoCheckUpdates = true,
                 PollIntervalMs = 1500
             };
         }
@@ -191,6 +200,9 @@ namespace ThunderControl
             if (FanCurve == null) FanCurve = FanCurveConfig.CreateDefault();
             FanCurve.Normalize();
             if (Led == null) Led = LedConfig.CreateDefault();
+            if (Led.Mode == 6) Led.Mode = 7; // Migrate removed ColorfulCycle to smooth Ambilight
+            if (Led.Mode != 0 && Led.Mode != 1 && Led.Mode != 3 && Led.Mode != 7) Led.Mode = 1;
+            if (Led.Brightness < 0 || Led.Brightness > 2) Led.Brightness = 2;
             if (PollIntervalMs < 500 || PollIntervalMs > 10000) PollIntervalMs = 1500;
             if (FanHysteresisC < 0 || FanHysteresisC > 10) FanHysteresisC = 3;
             if (FixedCpuFanSpeed < 0 || FixedCpuFanSpeed > 100) FixedCpuFanSpeed = 60;

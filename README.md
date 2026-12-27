@@ -9,7 +9,7 @@
     <img src="https://img.shields.io/badge/Framework-.NET%20Framework%204.x%20(WPF)-3B82F6?style=flat-square" alt="Framework" />
     <img src="https://img.shields.io/badge/Dependencies-Zero-10B981?style=flat-square" alt="Zero Dependencies" />
     <img src="https://img.shields.io/badge/Protocol-ACPI--WMI%20Direct-8B5CF6?style=flat-square" alt="Protocol" />
-    <img src="https://img.shields.io/badge/Installer-~1.0%20MB-0EA5E9?style=flat-square" alt="Size" />
+    <img src="https://img.shields.io/badge/Installer-1.05%20MB-0EA5E9?style=flat-square" alt="Size" />
     <img src="https://img.shields.io/badge/License-MIT-F59E0B?style=flat-square" alt="License" />
   </p>
 
@@ -32,8 +32,8 @@
 
 | 指标 | 官方 ControlCenter (`3.0.0.42`) | ThunderControl | 提升 / 缩减 |
 | --- | ---: | ---: | --- |
-| **安装包体积** | `16.24 MB` (`17,029,392 B`) | `1.02 MB` 安装包 / `417 KB` 便携版 | **缩小 93.7% / 97.5%**（约 `16×` / `40×`） |
-| **解包 / 单程序总体积** | `21.88 MB`（22 个文件，仅主程序 `13.44 MB`） | `417 KB`（单文件含多尺寸高清图标） | **缩小 98.1%**（约 `54×`） |
+| **安装包体积** | `16.24 MB` (`17,029,392 B`) | `1.05 MB` 安装包 / `435.5 KB` 便携版 | **缩小 93.5% / 97.4%**（约 `15.4×` / `38.2×`） |
+| **解包 / 单程序总体积** | `21.88 MB`（22 个文件，仅主程序 `13.44 MB`） | `435.5 KB`（单文件含多尺寸高清图标） | **缩小 98.1%**（约 `51.4×`） |
 | **WMI `Win32_Processor` 单次耗时**（5 次均值） | `1,167.1 ms / 次` | `0 ms`（已移除） | **彻底消除秒级卡顿** |
 | **`PerformanceCounter` + `Sleep(30)` 首次创建** | `4,822.8 ms` | `0.061 ms`（`61 µs`） | **快约 19,000× ~ 79,000×** |
 | **CPU / 内存采样 API 耗时**（千次均值） | 秒级阻塞（详见上方） | **`0.061 ms`**（`GetSystemTimes` + `GlobalMemoryStatusEx`） | **零阻塞、零 Sleep** |
@@ -46,8 +46,8 @@
 ```text
 安装包体积对比（越小越好）
 官方 ControlCenter_setup.exe  ████████████████████████████████████████  16.24 MB
-ThunderControl_Setup.exe      ██▌                                        1.02 MB  (-93.7%)
-ThunderControl_Portable.exe   █                                          0.41 MB  (-97.5%)
+ThunderControl_Setup.exe      ██▌                                        1.05 MB  (-93.5%)
+ThunderControl_Portable.exe   █                                          0.43 MB  (-97.4%)
 
 单次系统状态采集耗时对比（越短越流畅，对数直观示意）
 官方 PerformanceCounter 冷初始化  4,822.800 ms
@@ -72,7 +72,7 @@ ThunderControl Win32 API 均值         0.061 ms  (≈ 19,100× 更快于单次 
 | --- | --- | --- |
 | 进程架构 | 双进程（UI + Daemon） | **单进程（托盘常驻）** |
 | 内核驱动依赖 | 依赖 2017 年老旧 `ControlCenter64.sys` | **无（直连 ACPI-WMI）** |
-| 安装包体积 | ~17 MB | **~1.0 MB 安装包 / 417 KB 便携版** |
+| 安装包体积 | ~17 MB | **1.05 MB 安装包 / 435.5 KB 便携版** |
 | 外部依赖 | 多组原生 DLL + 计划任务辅助工具 | **零第三方依赖（系统自带 .NET 4.x）** |
 | CPU / 内存采集 | `PerformanceCounter` + `Thread.Sleep(30)` + WMI 枚举 | **`GetSystemTimes` + `GlobalMemoryStatusEx`** |
 | GPU 监控 | 硬编码旧 `NVSMI\nvml.dll`（新驱动易失效） | **优先加载 `System32\nvml.dll`** |
@@ -104,17 +104,18 @@ ThunderControl Win32 API 均值         0.061 ms  (≈ 19,100× 更快于单次 
 ### 3. 风扇温控
 - **可拖拽 8 点温控曲线编辑器**（CPU / GPU / SYS 独立标签），带实时温度标线与单调防抖限制。
 - **降温滞回防抖**（0–10°C 可调），避免温度在节点附近反复升降噪。
-- 支持静音 / 均衡 / 激进预设、固定转速滑块、**一键满速 100%**（带 20 分钟安全上限）与恢复 EC 自动。
+- 支持静音 / 均衡 / 激进预设、固定转速滑块、**一键满速 100%**（持续满速无时间限制，手动关闭或退出时自动交还 BIOS）与恢复 EC 自动。
 - **EC 防阻塞写节流**：仅在目标占空比变化时写入 `0x0205`，外加 300 秒保活；连续 5 次失败或退出程序时**自动交还 BIOS 控制**，防止风扇卡死在固定转速。
 
 ### 4. 灯效与键盘
-- 兼容官方 `MY_DATA_LED` 32 位编码协议：支持 **关闭 / 常亮 / 呼吸 / 炫彩循环 / 氛围灯** 五种模式。
-- 亮度 0–5 级调节，支持全区同步或 **键盘三区 + A 面 Logo + 尾部灯带** 五区独立调色（RGB 滑块 + 预设色板 + 实时预览条）。
+- 兼容官方 `MY_DATA_LED` 32 位编码协议：支持 **关闭 / 常亮 / 呼吸 / 氛围灯** 四种硬件模式（已移除在 `SKU 56` 上表现为三区轮流硬切的 `炫彩循环`，平滑渐变请直接用「氛围灯」）。
+- 亮度 **3 档调节**（`0=5%` / `1=50%` / `2=100%`，严格对齐官方 `ControlCenter 3.0.0.42` 防止越界闪烁熄灭），支持全区同步或 **键盘三区 + A 面 Logo + 尾部灯带** 分区调色（调整自动实时下发）。
 
 ### 5. 设备、热键与诊断
 - **Fn 组合键监听**（`GMC_WMIEvent`）：支持性能模式键循环（`办公 → 游戏 → 高性能`）、控制中心键唤出窗口、摄像头状态键、键盘背光亮度提示。
-- **硬件扩展**：DDS/MUX 显卡输出模式（混合输出 / 独显直连 / 核显 UMA）、HSR 刷新率切换、摄像头开关（调用系统自带 `pnputil.exe`）。
+- **硬件扩展**：DDS/MUX 显卡输出模式（启动及进入设置页自动检测当前模式，支持混合输出 / 独显直连 / 核显 UMA）、HSR 刷新率切换、摄像头开关（调用系统自带 `pnputil.exe`）。
 - **系统托盘**：单实例常驻，右键快捷切模式、锁 Win 键、切换开机自动改电源计划。
+- **版本检测更新**：启动时异步检测 GitHub Releases 最新版本（可在设置中关闭或手动检查），发现新版本弹窗询问，支持下载后自动校验 SHA-256。
 - **诊断面板**：WMI 连接状态与硬件能力探测、官方守护冲突提示横幅、实时 SMI 指令日志。
 
 ---
@@ -157,7 +158,7 @@ flowchart LR
 ## 🚀 快速开始
 
 ### 方式一：单文件安装包（推荐）
-下载并运行 **`ThunderControl_Setup.exe`**（约 1.0 MB，内嵌主程序、提权工具、图标与卸载程序）：
+下载并运行 **`ThunderControl_Setup.exe`**（约 1.05 MB，内嵌主程序、提权工具、图标与卸载程序）：
 1. 默认安装到 `C:\Program Files\ThunderControl\`（可自定义目录，不会像官方版一样放宽 `Users:F` 目录权限）。
 2. 默认勾选注册 **开机自动提权计划任务**、创建桌面与开始菜单快捷方式。
 3. 如检测到官方 `\ControlCenter\ControlCenter` 任务或 `ControlCenterDaemon` 仍在运行，可按需勾选禁用/停止。
@@ -166,7 +167,7 @@ flowchart LR
 > 安装包支持命令行参数：`--silent`（静默安装）、`--uninstall`（卸载）。
 
 ### 方式二：单文件便携版
-直接运行 **`ThunderControl_Portable.exe`**（约 417 KB）：
+直接运行 **`ThunderControl_Portable.exe`**（约 435.5 KB）：
 - 无需安装，双击即用。
 - 若未安装官方版且当前非管理员，打开时检测到 WMI 访问被拒绝会**自动发起一次标准 UAC 提权重启**。
 
@@ -219,6 +220,7 @@ ThunderControl/
 │   ├── SystemIntegration.cs     # 计划任务自启、官方冲突检测、摄像头切换与图标加载
 │   ├── Telemetry.cs             # 零阻塞 CPU/内存/NVML GPU/WMI 转速采集
 │   ├── Theme.cs                 # 深色曜石配色与矢量图标路径
+│   ├── UpdateChecker.cs         # GitHub Releases 版本检测更新与 SHA-256 校验
 │   └── WmiHardware.cs           # RW_GMWMI / GMC_WMIEvent 通信封装
 ├── build.ps1                    # 一键编译脚本
 ├── package.ps1                  # 一键打包单文件安装包 & 便携版
@@ -264,8 +266,8 @@ ThunderControl/
 ### LED 32 位位域 (`MY_DATA_LED`)
 
 ```text
-bit 31..28 : 模式 (0=关闭 / 1=常亮 / 3=呼吸 / 6=炫彩循环 / 7=氛围灯)
-bit 27..24 : 亮度 (0..5)
+bit 31..28 : 模式 (0=关闭 / 1=常亮 / 3=呼吸 / 6=炫彩循环[硬件硬切，UI已移除] / 7=氛围灯)
+bit 27..24 : 亮度 (ControlCenter 3.0.0.42 / SKU 56 为 0=5% / 1=50% / 2=100%)
 bit 23..16 : R (0..255)
 bit 15..8  : G (0..255)
 bit  7..0  : B (0..255)
@@ -304,7 +306,7 @@ bit  7..0  : B (0..255)
 本项目为独立编写的开源实现，不含任何官方程序的反编译源码。在完善实机硬件兼容性时，参考了开源项目 [huangzhuoyue/LeishenCC](https://github.com/huangzhuoyue/LeishenCC) 的宝贵实测经验：
 
 - 风扇占空比「变化才写 + 300 秒保活」避免高频 SMI 写阻塞 EC 热键
-- 强冷 20 分钟安全上限、连续失败与退出时自动交还 BIOS
+- 连续失败与退出时自动交还 BIOS（强冷模式按需持续运行，无时间限制）
 - `0xFA00/0x0200` 与 `0x0207` 实时风扇 RPM 回读、`0x0203` 显示模式值与 `GMC_WMIEvent.EventDetail` 单字段确认机制
 - 通过系统自带 `pnputil.exe` 启停摄像头
 

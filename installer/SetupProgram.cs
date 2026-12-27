@@ -16,7 +16,7 @@ namespace ThunderControlSetup
     public static class SetupCore
     {
         public const string AppName = "ThunderControl";
-        public const string AppVersion = "1.0.0";
+        public const string AppVersion = "1.0.1";
         public const string TaskName = "ThunderControl";
         public const string OfficialTaskName = @"\ControlCenter\ControlCenter";
         private const string UninstallKeyPath = @"SOFTWARE\Microsoft\Windows\CurrentVersion\Uninstall\ThunderControl";
@@ -411,7 +411,11 @@ namespace ThunderControlSetup
                 using (var s = System.Reflection.Assembly.GetExecutingAssembly().GetManifestResourceStream("ThunderControl.ico"))
                 {
                     if (s != null)
-                        Icon = System.Windows.Media.Imaging.BitmapFrame.Create(s, System.Windows.Media.Imaging.BitmapCreateOptions.None, System.Windows.Media.Imaging.BitmapCacheOption.OnLoad);
+                    {
+                        var dec = System.Windows.Media.Imaging.BitmapDecoder.Create(s, System.Windows.Media.Imaging.BitmapCreateOptions.None, System.Windows.Media.Imaging.BitmapCacheOption.OnLoad);
+                        var best = System.Linq.Enumerable.FirstOrDefault(System.Linq.Enumerable.OrderByDescending(dec.Frames, f => f.PixelWidth));
+                        if (best != null) { best.Freeze(); Icon = best; }
+                    }
                 }
             }
             catch { }
@@ -420,7 +424,7 @@ namespace ThunderControlSetup
 
             root.Children.Add(new TextBlock
             {
-                Text = uninstallMode ? "卸载 ThunderControl" : "ThunderControl v1.0.0",
+                Text = uninstallMode ? "卸载 ThunderControl" : "ThunderControl v1.0.1",
                 FontSize = 21,
                 FontWeight = FontWeights.Bold,
                 Foreground = new SolidColorBrush(TextPri)

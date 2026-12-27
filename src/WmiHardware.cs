@@ -77,7 +77,8 @@ namespace ThunderControl
         public bool LedSingleZone;
         public uint AdapterStatus;
         public bool IsTypeCAdapter;
-        public int DisplayStatus;   // 1=Hybrid, 2=Discrete, 3=UMA
+        public int DisplayStatus;       // 1=Hybrid, 2=Discrete, 3=UMA
+        public int InitDisplayStatus;   // Pending/boot mode reported in a4
         public int HdmiStatus;
         public int HsrStatus;
         public int FanControlStatus;
@@ -120,6 +121,8 @@ namespace ThunderControl
         public const ushort SUB_EVENT_CLEAR = 0x0400; // SET: single-field ack (a2/a3/a4 = 1u)
 
         private readonly object _lock = new object();
+        private readonly uint[] _ledCache = new uint[16];
+        private readonly bool[] _ledCacheValid = new bool[16];
         private ManagementScope _scope;
         private ManagementObject _instance;
         private ManagementEventWatcher _eventWatcher;
@@ -206,6 +209,7 @@ namespace ThunderControl
                 try { _instance.Dispose(); } catch { }
                 _instance = null;
             }
+            Array.Clear(_ledCacheValid, 0, _ledCacheValid.Length);
             _scope = null;
         }
 
@@ -341,8 +345,8 @@ namespace ThunderControl
 
                 Capabilities.LedKeyboardExist = true;
                 Capabilities.LedSingleZone = false;
-                Capabilities.LedLogoExist = true;
-                Capabilities.LedTrunkExist = true;
+                Capabilities.LedLogoExist = (sku != 56);
+                Capabilities.LedTrunkExist = (sku != 56);
             }
 
             // 2. GetHardwareStatus (0xFA00 / 0x0202)
@@ -355,12 +359,13 @@ namespace ThunderControl
                 Capabilities.SupportDds = (p.A6 == 2);
             }
 
-            // 3. GetDisplayStatus (0xFA00 / 0x0203): 1=Hybrid, 2=Discrete, 3=UMA
+            // 3. GetDisplayStatus (0xFA00 / 0x0203): a2=cur (1=Hybrid, 2=Discrete, 3=UMA), a3=hdmi, a4=init
             p = new SmiPacket { A0 = CMD_GET, A1 = SUB_DISPLAY };
             if (PerformSmiLocked(ref p, true))
             {
                 Capabilities.DisplayStatus = (int)p.A2;
                 Capabilities.HdmiStatus = (int)p.A3;
+                Capabilities.InitDisplayStatus = (int)p.A4;
             }
 
             // 4. GetHSRStatus (0xFA00 / 0x0204)
@@ -468,11 +473,29 @@ namespace ThunderControl
         }
 
         /// <summary>1=混合输出 (Hybrid), 2=独显直连 (Discrete), 3=核显 (UMA)</summary>
+        public bool RefreshDisplayStatus()
+        {
+            lock (_lock)
+            {
+                if (!IsConnected) return false;
+                var p = new SmiPacket { A0 = CMD_GET, A1 = SUB_DISPLAY };
+                if (!PerformSmiLocked(ref p, true)) return false;
+                Capabilities.DisplayStatus = (int)p.A2;
+                Capabilities.HdmiStatus = (int)p.A3;
+                Capabilities.InitDisplayStatus = (int)p.A4;
+                return true;
+            }
+        }
+
         public bool SetDisplayMode(uint mode)
         {
             var p = new SmiPacket { A0 = CMD_SET, A1 = SUB_DISPLAY, A2 = mode };
             bool ok = PerformSmi(ref p, false);
-            if (ok) Capabilities.DisplayStatus = (int)mode;
+            if (ok)
+            {
+                RefreshDisplayStatus();
+                if (Capabilities.DisplayStatus == 0) Capabilities.DisplayStatus = (int)mode;
+            }
             return ok;
         }
 
@@ -484,35 +507,107 @@ namespace ThunderControl
             return ok;
         }
 
-        public bool SetLedZone(uint zone, uint ledData32)
+        public bool SetLedZone(uint zone, uint ledData32, bool force = false)
         {
-            var p = new SmiPacket
+            if (zone < 16 && !force && _ledCacheValid[zone] && _ledCache[zone] == ledData32)
+                return true;
+
+            lock (_lock)
             {
-                A0 = CMD_SET,
-                A1 = SUB_LED,
-                A2 = zone, // 0=All, 3=KB3, 4=KB2, 5=KB1, 6=AllKB, 7=Trunk, 8=Logo
-                A3 = ledData32
-            };
-            return PerformSmi(ref p, false);
+                if (_instance == null) return false;
+                try
+                {
+                    // Fast fire-and-verify-less Put() for SET_LED: avoids expensive SELECT BufferBytes
+                    // readback and log spam on every slider drag, cutting latency ~5-10x.
+                    var p = new SmiPacket
+                    {
+                        A0 = CMD_SET,
+                        A1 = SUB_LED,
+                        A2 = zone, // 3=KB3, 4=KB2, 5=KB1, 6=AllKB, 7=Trunk, 8=Logo
+                        A3 = ledData32
+                    };
+                    _instance.SetPropertyValue("BufferBytes", p.ToBytes());
+                    _instance.Put();
+                    if (zone < 16)
+                    {
+                        _ledCache[zone] = ledData32;
+                        _ledCacheValid[zone] = true;
+                    }
+                    return true;
+                }
+                catch (Exception ex)
+                {
+                    LastError = ex.Message;
+                    Log("LED 下发失败: " + ex.Message);
+                    return false;
+                }
+            }
+        }
+
+        public bool SetLedRgbFast(uint zone, int brightness, byte r, byte g, byte b)
+        {
+            uint br = (uint)Math.Max(0, Math.Min(2, brightness));
+            uint packed = (1u << 28) | (br << 24) | ((uint)r << 16) | ((uint)g << 8) | b;
+            return SetLedZone(zone, packed, false);
         }
 
         public bool ApplyLedConfig(LedConfig cfg)
         {
+            int okCnt, totCnt;
+            return ApplyLedConfig(cfg, out okCnt, out totCnt, false);
+        }
+
+        public bool ApplyLedConfig(LedConfig cfg, out int okCount, out int totalCount, bool force = false)
+        {
+            okCount = 0;
+            totalCount = 0;
             if (cfg == null) return false;
+            if (!IsConnected) return false;
+
             if (cfg.SyncAllZones)
             {
+                // Verified on SKU 56 (ControlCenter 3.0.0.42):
+                // Send keyboard zones 5, 4, 3 with brightness 0/1/2 (5%/50%/100%).
+                // Fast write-only Put() + 10ms gap + per-zone cache eliminates stutter completely.
                 uint packed = LedConfig.PackLedData(cfg.Mode, cfg.Brightness, cfg.Zone1Hex);
-                bool ok = SetLedZone(0, packed);
-                Log(string.Format("同步灯效 All -> 0x{0:X8} ({1})", packed, ok ? "成功" : "失败"));
-                return ok;
+                var zoneList = new System.Collections.Generic.List<uint> { 5u, 4u, 3u };
+                if (Capabilities.LedLogoExist) zoneList.Add(8u);
+                if (Capabilities.LedTrunkExist) zoneList.Add(7u);
+                totalCount = zoneList.Count;
+                for (int i = 0; i < zoneList.Count; i++)
+                {
+                    uint z = zoneList[i];
+                    bool changed = force || z >= 16 || !_ledCacheValid[z] || _ledCache[z] != packed;
+                    if (SetLedZone(z, packed, force)) okCount++;
+                    if (changed && i < zoneList.Count - 1) System.Threading.Thread.Sleep(10);
+                }
+                if (force)
+                    Log(string.Format("同步灯效 (0x{0:X8}) -> 成功 {1}/{2} 区", packed, okCount, totalCount));
+                return okCount > 0;
             }
-            bool r1 = SetLedZone(5, LedConfig.PackLedData(cfg.Mode, cfg.Brightness, cfg.Zone1Hex));
-            bool r2 = SetLedZone(4, LedConfig.PackLedData(cfg.Mode, cfg.Brightness, cfg.Zone2Hex));
-            bool r3 = SetLedZone(3, LedConfig.PackLedData(cfg.Mode, cfg.Brightness, cfg.Zone3Hex));
-            bool rl = SetLedZone(8, LedConfig.PackLedData(cfg.Mode, cfg.Brightness, cfg.LogoHex));
-            bool rt = SetLedZone(7, LedConfig.PackLedData(cfg.Mode, cfg.Brightness, cfg.TrunkHex));
-            Log("分区灯效已下发: " + (r1 || r2 || r3 || rl || rt ? "成功" : "失败"));
-            return r1 || r2 || r3 || rl || rt;
+            else
+            {
+                var pairs = new System.Collections.Generic.List<System.Collections.Generic.KeyValuePair<uint, string>>
+                {
+                    new System.Collections.Generic.KeyValuePair<uint, string>(5u, cfg.Zone1Hex),
+                    new System.Collections.Generic.KeyValuePair<uint, string>(4u, cfg.Zone2Hex),
+                    new System.Collections.Generic.KeyValuePair<uint, string>(3u, cfg.Zone3Hex)
+                };
+                if (Capabilities.LedLogoExist) pairs.Add(new System.Collections.Generic.KeyValuePair<uint, string>(8u, cfg.LogoHex));
+                if (Capabilities.LedTrunkExist) pairs.Add(new System.Collections.Generic.KeyValuePair<uint, string>(7u, cfg.TrunkHex));
+                totalCount = pairs.Count;
+                for (int i = 0; i < pairs.Count; i++)
+                {
+                    var item = pairs[i];
+                    uint packed = LedConfig.PackLedData(cfg.Mode, cfg.Brightness, item.Value);
+                    bool changed = force || item.Key >= 16 || !_ledCacheValid[item.Key] || _ledCache[item.Key] != packed;
+                    if (SetLedZone(item.Key, packed, force)) okCount++;
+                    if (changed && i < pairs.Count - 1) System.Threading.Thread.Sleep(10);
+                }
+                if (force)
+                    Log(string.Format("分区灯效下发 -> 成功 {0}/{1} 区", okCount, totalCount));
+                return okCount > 0;
+            }
         }
 
         /// <summary>
