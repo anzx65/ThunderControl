@@ -9,7 +9,7 @@
     <img src="https://img.shields.io/badge/Framework-.NET%20Framework%204.x%20(WPF)-3B82F6?style=flat-square" alt="Framework" />
     <img src="https://img.shields.io/badge/Dependencies-Zero-10B981?style=flat-square" alt="Zero Dependencies" />
     <img src="https://img.shields.io/badge/Protocol-ACPI--WMI%20Direct-8B5CF6?style=flat-square" alt="Protocol" />
-    <img src="https://img.shields.io/badge/Installer-1.05%20MB-0EA5E9?style=flat-square" alt="Size" />
+    <img src="https://img.shields.io/badge/Installer-1.20%20MB-0EA5E9?style=flat-square" alt="Size" />
     <img src="https://img.shields.io/badge/License-MIT-F59E0B?style=flat-square" alt="License" />
   </p>
 
@@ -32,8 +32,8 @@
 
 | 指标 | 官方 ControlCenter (`3.0.0.42`) | ThunderControl | 提升 / 缩减 |
 | --- | ---: | ---: | --- |
-| **安装包体积** | `16.24 MB` (`17,029,392 B`) | `1.05 MB` 安装包 / `435.5 KB` 便携版 | **缩小 93.5% / 97.4%**（约 `15.4×` / `38.2×`） |
-| **解包 / 单程序总体积** | `21.88 MB`（22 个文件，仅主程序 `13.44 MB`） | `435.5 KB`（单文件含多尺寸高清图标） | **缩小 98.1%**（约 `51.4×`） |
+| **安装包体积** | `16.24 MB` (`17,029,392 B`) | `1.20 MB` 安装包 / `577.5 KB` 便携版 | **缩小 92.6% / 96.5%**（约 `13.6×` / `28.8×`） |
+| **解包 / 单程序总体积** | `21.88 MB`（22 个文件，仅主程序 `13.44 MB`） | `577.5 KB`（单文件含多尺寸高清图标） | **缩小 97.4%**（约 `38.8×`） |
 | **WMI `Win32_Processor` 单次耗时**（5 次均值） | `1,167.1 ms / 次` | `0 ms`（已移除） | **彻底消除秒级卡顿** |
 | **`PerformanceCounter` + `Sleep(30)` 首次创建** | `4,822.8 ms` | `0.061 ms`（`61 µs`） | **快约 19,000× ~ 79,000×** |
 | **CPU / 内存采样 API 耗时**（千次均值） | 秒级阻塞（详见上方） | **`0.061 ms`**（`GetSystemTimes` + `GlobalMemoryStatusEx`） | **零阻塞、零 Sleep** |
@@ -46,8 +46,8 @@
 ```text
 安装包体积对比（越小越好）
 官方 ControlCenter_setup.exe  ████████████████████████████████████████  16.24 MB
-ThunderControl_Setup.exe      ██▌                                        1.05 MB  (-93.5%)
-ThunderControl_Portable.exe   █                                          0.43 MB  (-97.4%)
+ThunderControl_Setup.exe      ███                                        1.20 MB  (-92.6%)
+ThunderControl_Portable.exe   █▍                                         0.56 MB  (-96.5%)
 
 单次系统状态采集耗时对比（越短越流畅，对数直观示意）
 官方 PerformanceCounter 冷初始化  4,822.800 ms
@@ -72,7 +72,7 @@ ThunderControl Win32 API 均值         0.061 ms  (≈ 19,100× 更快于单次 
 | --- | --- | --- |
 | 进程架构 | 双进程（UI + Daemon） | **单进程（托盘常驻）** |
 | 内核驱动依赖 | 依赖 2017 年老旧 `ControlCenter64.sys` | **无（直连 ACPI-WMI）** |
-| 安装包体积 | ~17 MB | **1.05 MB 安装包 / 435.5 KB 便携版** |
+| 安装包体积 | ~17 MB | **1.20 MB 安装包 / 577.5 KB 便携版** |
 | 外部依赖 | 多组原生 DLL + 计划任务辅助工具 | **零第三方依赖（系统自带 .NET 4.x）** |
 | CPU / 内存采集 | `PerformanceCounter` + `Thread.Sleep(30)` + WMI 枚举 | **`GetSystemTimes` + `GlobalMemoryStatusEx`** |
 | GPU 监控 | 硬编码旧 `NVSMI\nvml.dll`（新驱动易失效） | **优先加载 `System32\nvml.dll`** |
@@ -111,7 +111,20 @@ ThunderControl Win32 API 均值         0.061 ms  (≈ 19,100× 更快于单次 
 - 兼容官方 `MY_DATA_LED` 32 位编码协议：支持 **关闭 / 常亮 / 呼吸 / 氛围灯** 四种硬件模式（已移除在 `SKU 56` 上表现为三区轮流硬切的 `炫彩循环`，平滑渐变请直接用「氛围灯」）。
 - 亮度 **3 档调节**（`0=5%` / `1=50%` / `2=100%`，严格对齐官方 `ControlCenter 3.0.0.42` 防止越界闪烁熄灭），支持全区同步或 **键盘三区 + A 面 Logo + 尾部灯带** 分区调色（调整自动实时下发）。
 
-### 5. 设备、热键与诊断
+### 5. 系统优化与运行库管理
+- **无感读取 + 确认弹窗**：默认读取并保留 Windows 当前真实状态；所有开关与危险操作前均弹出深色 **`开启 / 关闭 / 取消` 确认窗口**，修改前自动备份原值至 `%APPDATA%\ThunderControl\winopt_backup.json`，支持**一键恢复默认**。
+- **精简去伪**：仅保留微软文档支持、实测有效且无明显副作用的项目（已移除 BBR2 本地回环 Bug、QoS 20% 伪优化、XP 过时 DNS 权重、伪键 `BackgroundMessageRate` 等）。
+- **核心模块**：
+  - **游戏与性能**：HAGS、游戏模式、禁用 Game DVR、MMCSS 游戏线程优先级。
+  - **清理与内存**：临时文件 / 着色器 / 更新缓存 / 回收站扫描预览与安全清理；工作集内存回收（`EmptyWorkingSet`）。
+  - **响应与外观**：菜单延迟、动画与透明效果、Win11 经典右键菜单、禁用快速启动、原生 **`RawMouseThrottle`**（`win32kbase.sys`）、重启资源管理器。
+  - **启动项管理**：采用与任务管理器一致的 `StartupApproved` 状态位启停，并提示第三方计划任务数。
+  - **网络与延迟**：RSS、Nagle（仅对 TCP 网游/应用有效）、网络节流、网卡省电、TCP Fast Open、SMB 局域网传输、EEE（仅在驱动暴露时显示）、**DNS 一键测速（并发真实 UDP 53 查询并弹窗推荐）**、刷新与切换 DNS。
+  - **隐私与精简**：**同步 Windows 11 的 5 档「反馈频率」**（`Siuf\Rules`）、广告 ID、Bing 搜索建议、任务栏小组件、活动历史记录。
+  - **快捷操作**：加速器/拨号修复、Hypervisor 引导 (VT-X/D)、HVCI、DEP、CFG、Hyper-V、网络图标修复、时间同步、备份重置 hosts、常用系统设置直达、重启进入 BIOS、**内置只读 PCI MSI 与中断亲和查看器**。
+  - **运行库检测与安装/卸载**：支持 **Visual C++ 2012/2013/2015–2022 (x64/x86)、DirectX 9/10/11 旧版运行库、WebView2、.NET Desktop 8.0、.NET Framework 4.8/4.8.1**，直连微软官方 HTTPS（TLS 1.2 + 域名与签名校验）安装/重装，并支持调用官方卸载器卸载。
+
+### 6. 设备、热键与诊断
 - **Fn 组合键监听**（`GMC_WMIEvent`）：支持性能模式键循环（`办公 → 游戏 → 高性能`）、控制中心键唤出窗口、摄像头状态键、键盘背光亮度提示。
 - **硬件扩展**：DDS/MUX 显卡输出模式（启动及进入设置页自动检测当前模式，支持混合输出 / 独显直连 / 核显 UMA）、HSR 刷新率切换、摄像头开关（调用系统自带 `pnputil.exe`）。
 - **系统托盘**：单实例常驻，右键快捷切模式、锁 Win 键、切换开机自动改电源计划。
@@ -158,7 +171,7 @@ flowchart LR
 ## 🚀 快速开始
 
 ### 方式一：单文件安装包（推荐）
-下载并运行 **`ThunderControl_Setup.exe`**（约 1.05 MB，内嵌主程序、提权工具、图标与卸载程序）：
+下载并运行 **`ThunderControl_Setup.exe`**（约 1.20 MB，内嵌主程序、提权工具、图标与卸载程序）：
 1. 默认安装到 `C:\Program Files\ThunderControl\`（可自定义目录，不会像官方版一样放宽 `Users:F` 目录权限）。
 2. 默认勾选注册 **开机自动提权计划任务**、创建桌面与开始菜单快捷方式。
 3. 如检测到官方 `\ControlCenter\ControlCenter` 任务或 `ControlCenterDaemon` 仍在运行，可按需勾选禁用/停止。
@@ -167,7 +180,7 @@ flowchart LR
 > 安装包支持命令行参数：`--silent`（静默安装）、`--uninstall`（卸载）。
 
 ### 方式二：单文件便携版
-直接运行 **`ThunderControl_Portable.exe`**（约 435.5 KB）：
+直接运行 **`ThunderControl_Portable.exe`**（约 577.5 KB）：
 - 无需安装，双击即用。
 - 若未安装官方版且当前非管理员，打开时检测到 WMI 访问被拒绝会**自动发起一次标准 UAC 提权重启**。
 
@@ -212,12 +225,14 @@ ThunderControl/
 │   ├── app.manifest             # 提权工具 / 安装器清单 (requireAdministrator)
 │   ├── AssemblyInfo.cs
 │   ├── Config.cs                # JSON 配置持久化 (%APPDATA%\ThunderControl)
-│   ├── Controls.cs              # 自绘控件 (环形表盘 / 趋势图 / 开关 / 8点风扇曲线)
+│   ├── Controls.cs              # 自绘控件 (环形表盘 / 趋势图 / 开关 / 8点风扇曲线 / 暗色滚动条)
 │   ├── FanController.cs         # 滞回温控、写节流、强冷超时与安全交还 EC
 │   ├── MainWindow.cs            # 主界面、托盘、Fn 事件与页面逻辑
 │   ├── PowerManager.cs          # PowrProf.dll 动态枚举与切换电源计划
 │   ├── Program.cs               # 单实例互斥与跨权限窗口唤醒 IPC
+│   ├── RuntimeManager.cs        # 微软官方运行库检测、签名校验下载安装与卸载
 │   ├── SystemIntegration.cs     # 计划任务自启、官方冲突检测、摄像头切换与图标加载
+│   ├── SystemOptimizer.cs       # Windows 系统优化、备份恢复、DNS 测速与 PCI MSI 读取
 │   ├── Telemetry.cs             # 零阻塞 CPU/内存/NVML GPU/WMI 转速采集
 │   ├── Theme.cs                 # 深色曜石配色与矢量图标路径
 │   ├── UpdateChecker.cs         # GitHub Releases 版本检测更新与 SHA-256 校验

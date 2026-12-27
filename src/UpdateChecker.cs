@@ -273,6 +273,7 @@ namespace ThunderControl
             WindowStartupLocation = WindowStartupLocation.CenterScreen;
             Background = Theme.BgBase;
             FontFamily = Theme.UiFont;
+            Resources.Add(typeof(System.Windows.Controls.Primitives.ScrollBar), UiFactory.CreateDarkScrollBarStyle());
 
             var root = new DockPanel { Margin = new Thickness(22, 18, 22, 18) };
 

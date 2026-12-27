@@ -683,5 +683,113 @@ namespace ThunderControl
                 HorizontalAlignment = HorizontalAlignment.Center
             };
         }
+
+        private static Style _darkScrollBarStyle;
+
+        public static Style CreateDarkScrollBarStyle()
+        {
+            if (_darkScrollBarStyle != null) return _darkScrollBarStyle;
+
+            const string xaml =
+                "<Style xmlns='http://schemas.microsoft.com/winfx/2006/xaml/presentation' " +
+                "xmlns:x='http://schemas.microsoft.com/winfx/2006/xaml' TargetType='ScrollBar'>" +
+                "<Setter Property='SnapsToDevicePixels' Value='true'/>" +
+                "<Setter Property='OverridesDefaultStyle' Value='true'/>" +
+                "<Setter Property='Background' Value='Transparent'/>" +
+                "<Setter Property='Width' Value='10'/>" +
+                "<Setter Property='MinWidth' Value='10'/>" +
+                "<Setter Property='Margin' Value='0,6,3,6'/>" +
+                "<Setter Property='Template'><Setter.Value>" +
+                "<ControlTemplate TargetType='ScrollBar'>" +
+                "<Grid Background='Transparent'>" +
+                "<Border x:Name='TrackBg' Width='6' CornerRadius='3' HorizontalAlignment='Center' Background='Transparent'/>" +
+                "<Track x:Name='PART_Track' IsDirectionReversed='true'>" +
+                "<Track.DecreaseRepeatButton><RepeatButton Command='ScrollBar.PageUpCommand' Focusable='False' IsTabStop='False'>" +
+                "<RepeatButton.Template><ControlTemplate TargetType='RepeatButton'>" +
+                "<Border Background='Transparent'/></ControlTemplate></RepeatButton.Template></RepeatButton></Track.DecreaseRepeatButton>" +
+                "<Track.IncreaseRepeatButton><RepeatButton Command='ScrollBar.PageDownCommand' Focusable='False' IsTabStop='False'>" +
+                "<RepeatButton.Template><ControlTemplate TargetType='RepeatButton'>" +
+                "<Border Background='Transparent'/></ControlTemplate></RepeatButton.Template></RepeatButton></Track.IncreaseRepeatButton>" +
+                "<Track.Thumb><Thumb Cursor='Hand'><Thumb.Template><ControlTemplate TargetType='Thumb'>" +
+                "<Border Background='Transparent'>" +
+                "<Border x:Name='ThumbPill' Width='4' CornerRadius='2' HorizontalAlignment='Center' Background='#994E6688'/>" +
+                "</Border>" +
+                "<ControlTemplate.Triggers>" +
+                "<Trigger Property='IsMouseOver' Value='true'>" +
+                "<Setter TargetName='ThumbPill' Property='Width' Value='6'/>" +
+                "<Setter TargetName='ThumbPill' Property='CornerRadius' Value='3'/>" +
+                "<Setter TargetName='ThumbPill' Property='Background' Value='#CC00D4FF'/>" +
+                "</Trigger>" +
+                "<Trigger Property='IsDragging' Value='true'>" +
+                "<Setter TargetName='ThumbPill' Property='Width' Value='6'/>" +
+                "<Setter TargetName='ThumbPill' Property='CornerRadius' Value='3'/>" +
+                "<Setter TargetName='ThumbPill' Property='Background' Value='#FF00D4FF'/>" +
+                "</Trigger>" +
+                "</ControlTemplate.Triggers>" +
+                "</ControlTemplate></Thumb.Template></Thumb></Track.Thumb>" +
+                "</Track></Grid>" +
+                "<ControlTemplate.Triggers>" +
+                "<Trigger Property='IsMouseOver' Value='true'>" +
+                "<Setter TargetName='TrackBg' Property='Background' Value='#382F405C'/>" +
+                "</Trigger>" +
+                "<Trigger Property='IsEnabled' Value='false'>" +
+                "<Setter Property='Opacity' Value='0.35'/>" +
+                "</Trigger>" +
+                "</ControlTemplate.Triggers>" +
+                "</ControlTemplate></Setter.Value></Setter>" +
+                "<Style.Triggers>" +
+                "<Trigger Property='Orientation' Value='Horizontal'>" +
+                "<Setter Property='Width' Value='Auto'/>" +
+                "<Setter Property='MinWidth' Value='0'/>" +
+                "<Setter Property='Height' Value='10'/>" +
+                "<Setter Property='MinHeight' Value='10'/>" +
+                "<Setter Property='Margin' Value='6,0,6,3'/>" +
+                "<Setter Property='Template'><Setter.Value>" +
+                "<ControlTemplate TargetType='ScrollBar'>" +
+                "<Grid Background='Transparent'>" +
+                "<Border x:Name='TrackBgH' Height='6' CornerRadius='3' VerticalAlignment='Center' Background='Transparent'/>" +
+                "<Track x:Name='PART_Track' IsDirectionReversed='false'>" +
+                "<Track.DecreaseRepeatButton><RepeatButton Command='ScrollBar.PageLeftCommand' Focusable='False' IsTabStop='False'>" +
+                "<RepeatButton.Template><ControlTemplate TargetType='RepeatButton'>" +
+                "<Border Background='Transparent'/></ControlTemplate></RepeatButton.Template></RepeatButton></Track.DecreaseRepeatButton>" +
+                "<Track.IncreaseRepeatButton><RepeatButton Command='ScrollBar.PageRightCommand' Focusable='False' IsTabStop='False'>" +
+                "<RepeatButton.Template><ControlTemplate TargetType='RepeatButton'>" +
+                "<Border Background='Transparent'/></ControlTemplate></RepeatButton.Template></RepeatButton></Track.IncreaseRepeatButton>" +
+                "<Track.Thumb><Thumb Cursor='Hand'><Thumb.Template><ControlTemplate TargetType='Thumb'>" +
+                "<Border Background='Transparent'>" +
+                "<Border x:Name='ThumbPillH' Height='4' CornerRadius='2' VerticalAlignment='Center' Background='#994E6688'/>" +
+                "</Border>" +
+                "<ControlTemplate.Triggers>" +
+                "<Trigger Property='IsMouseOver' Value='true'>" +
+                "<Setter TargetName='ThumbPillH' Property='Height' Value='6'/>" +
+                "<Setter TargetName='ThumbPillH' Property='CornerRadius' Value='3'/>" +
+                "<Setter TargetName='ThumbPillH' Property='Background' Value='#CC00D4FF'/>" +
+                "</Trigger>" +
+                "<Trigger Property='IsDragging' Value='true'>" +
+                "<Setter TargetName='ThumbPillH' Property='Height' Value='6'/>" +
+                "<Setter TargetName='ThumbPillH' Property='CornerRadius' Value='3'/>" +
+                "<Setter TargetName='ThumbPillH' Property='Background' Value='#FF00D4FF'/>" +
+                "</Trigger>" +
+                "</ControlTemplate.Triggers>" +
+                "</ControlTemplate></Thumb.Template></Thumb></Track.Thumb>" +
+                "</Track></Grid>" +
+                "<ControlTemplate.Triggers>" +
+                "<Trigger Property='IsMouseOver' Value='true'>" +
+                "<Setter TargetName='TrackBgH' Property='Background' Value='#382F405C'/>" +
+                "</Trigger>" +
+                "<Trigger Property='IsEnabled' Value='false'>" +
+                "<Setter Property='Opacity' Value='0.35'/>" +
+                "</Trigger>" +
+                "</ControlTemplate.Triggers>" +
+                "</ControlTemplate></Setter.Value></Setter>" +
+                "</Trigger>" +
+                "</Style.Triggers>" +
+                "</Style>";
+
+            var style = (Style)System.Windows.Markup.XamlReader.Parse(xaml);
+            style.Seal();
+            _darkScrollBarStyle = style;
+            return style;
+        }
     }
 }

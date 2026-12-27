@@ -91,6 +91,23 @@ namespace ThunderControl
         private readonly Border[] _ledZoneBtns = new Border[5];
         private bool _suppressLedEvents;
 
+        // Optimize page controls
+        private int _optSelectedTab = 0;
+        private readonly Border[] _optTabBtns = new Border[8];
+        private readonly UIElement[] _optTabPanels = new UIElement[8];
+        private ContentPresenter _optTabHost;
+        private List<OptTweakInfo> _optTweaks = new List<OptTweakInfo>();
+        private readonly Dictionary<string, ModernToggle> _optToggles = new Dictionary<string, ModernToggle>();
+        private TextBlock _optBackupBadge, _optRamText, _optRamResultText, _optCleanSummaryText, _optDnsText, _optDnsBenchText, _optTaskHintText, _optMouseRateText, _optRuntimeSummaryText;
+        private StackPanel _optCleanListPanel, _optStartupListPanel, _optRuntimeListPanel;
+        private List<CleanupItemInfo> _optCleanupItems = new List<CleanupItemInfo>();
+        private List<StartupItemInfo> _optStartupItems = new List<StartupItemInfo>();
+        private List<RuntimeItemInfo> _optRuntimeItems = new List<RuntimeItemInfo>();
+        private ComboBox _optDnsBox, _optFeedbackBox, _optMouseRateBox;
+        private bool _optBusy;
+        private bool _optLoadedOnce;
+        private bool _suppressOptEvents;
+
         // Settings page controls
         private TextBlock _diagText, _logBox, _updateStatusText;
         private ModernToggle _autoStartToggle, _minToTrayToggle, _autoUpdateToggle;
@@ -531,7 +548,7 @@ namespace ThunderControl
                 _logs.Add(line);
                 if (_logs.Count > 120) _logs.RemoveAt(0);
                 // Only rebuild TextBlock layout when the Settings/Log page is actually visible
-                if (_logBox != null && _currentPage == 4)
+                if (_logBox != null && _currentPage == 5)
                 {
                     _logBox.Text = string.Join("\n", _logs);
                 }
@@ -595,7 +612,7 @@ namespace ThunderControl
                 Content = _pageHost,
                 VerticalScrollBarVisibility = ScrollBarVisibility.Auto,
                 HorizontalScrollBarVisibility = ScrollBarVisibility.Disabled,
-                Padding = new Thickness(24, 18, 24, 24)
+                Padding = new Thickness(24, 18, 16, 24)
             };
             Grid.SetRow(scroller, 1);
             contentWrap.Children.Add(scroller);
@@ -631,7 +648,8 @@ namespace ThunderControl
             _pages[1] = BuildPowerPage();
             _pages[2] = BuildFanPage();
             _pages[3] = BuildLedPage();
-            _pages[4] = BuildSettingsPage();
+            _pages[4] = BuildOptimizePage();
+            _pages[5] = BuildSettingsPage();
 
             SwitchPage(0);
         }
@@ -774,7 +792,8 @@ namespace ThunderControl
             AddNavItem(nav, 1, "性能与电源", Theme.IconBolt);
             AddNavItem(nav, 2, "风扇温控",   Theme.IconFan);
             AddNavItem(nav, 3, "灯效与键盘", Theme.IconLed);
-            AddNavItem(nav, 4, "设备与设置", Theme.IconSettings);
+            AddNavItem(nav, 4, "系统优化",   Theme.IconOptimize);
+            AddNavItem(nav, 5, "设备与设置", Theme.IconSettings);
             dock.Children.Add(nav);
 
             panel.Child = dock;
@@ -828,7 +847,8 @@ namespace ThunderControl
                 ((TextBlock)sp.Children[1]).Foreground = active ? Theme.TextPrimary : Theme.TextSecondary;
             }
             if (idx == 1) RefreshPowerSchemes();
-            if (idx == 4)
+            if (idx == 4) RefreshOptimizePage(!_optLoadedOnce);
+            if (idx == 5)
             {
                 RefreshOfficialConflictBanner();
                 _wmi.RefreshDisplayStatus();
@@ -1820,7 +1840,1455 @@ namespace ThunderControl
             }
         }
 
-        // ==================== PAGE 4: DEVICES & SETTINGS ====================
+        // ==================== PAGE 4: WINDOWS OPTIMIZATION ====================
+
+        private UIElement BuildOptimizePage()
+        {
+            var sp = new StackPanel();
+
+            // Header
+            var head = new Grid();
+            head.ColumnDefinitions.Add(new ColumnDefinition { Width = new GridLength(1, GridUnitType.Star) });
+            head.ColumnDefinitions.Add(new ColumnDefinition { Width = GridLength.Auto });
+
+            var titleStack = new StackPanel();
+            titleStack.Children.Add(UiFactory.MakeTitle("系统优化"));
+            titleStack.Children.Add(UiFactory.MakeSub("默认读取并保留 Windows 当前状态 · 修改前自动备份原值 · 不碰电源计划与安全中心", 12));
+            _optBackupBadge = new TextBlock
+            {
+                Text = "已备份 0 项原始设置",
+                FontSize = 11,
+                Foreground = Theme.Cyan,
+                Margin = new Thickness(0, 5, 0, 0)
+            };
+            titleStack.Children.Add(_optBackupBadge);
+            Grid.SetColumn(titleStack, 0);
+            head.Children.Add(titleStack);
+
+            var headBtns = new StackPanel { Orientation = Orientation.Horizontal, VerticalAlignment = VerticalAlignment.Center };
+            var refreshBtn = UiFactory.MakeButton("刷新状态", Theme.BlueColor, () => RefreshOptimizePage(true));
+            var restoreBtn = UiFactory.MakeButton("一键恢复默认", Theme.AmberColor, () =>
+            {
+                var dlg = new OptConfirmDialog(
+                    "恢复默认设置",
+                    "确定恢复所有通过本工具修改过的 Windows 注册表与 netsh 设置吗？",
+                    string.Format("已备份 {0} 项", SystemOptimizer.GetBackupCount()),
+                    null, "部分项需重启生效",
+                    "确认恢复", null, null, false) { Owner = this };
+                dlg.ShowDialog();
+                if (dlg.Choice != OptDialogChoice.Enable) return;
+                string msg = SystemOptimizer.RestoreAllDefaults();
+                AppendLog("[系统优化] " + msg);
+                ShowToast(msg);
+                RefreshOptimizePage(false);
+            });
+            restoreBtn.Margin = new Thickness(8, 0, 0, 0);
+            headBtns.Children.Add(refreshBtn);
+            headBtns.Children.Add(restoreBtn);
+            Grid.SetColumn(headBtns, 1);
+            head.Children.Add(headBtns);
+            sp.Children.Add(head);
+
+            // Category tab bar
+            string[] tabNames = { "游戏与性能", "清理与内存", "响应与外观", "启动项", "网络与延迟", "隐私与精简", "快捷操作", "运行库" };
+            var tabBar = new WrapPanel { Margin = new Thickness(0, 14, 0, 12) };
+            for (int i = 0; i < tabNames.Length; i++)
+            {
+                int idx = i;
+                var tb = new TextBlock
+                {
+                    Text = tabNames[i],
+                    FontSize = 12.5,
+                    FontWeight = FontWeights.SemiBold,
+                    Foreground = Theme.TextSecondary,
+                    HorizontalAlignment = HorizontalAlignment.Center,
+                    VerticalAlignment = VerticalAlignment.Center
+                };
+                var btn = new Border
+                {
+                    CornerRadius = new CornerRadius(8),
+                    Padding = new Thickness(13, 7, 13, 7),
+                    Margin = new Thickness(0, 0, 8, 6),
+                    BorderThickness = new Thickness(1),
+                    BorderBrush = Theme.Border,
+                    Background = Theme.BgCard,
+                    Cursor = Cursors.Hand,
+                    Child = tb
+                };
+                btn.MouseEnter += (s, e) => { if (_optSelectedTab != idx) btn.Background = Theme.BgCardHover; };
+                btn.MouseLeave += (s, e) => { if (_optSelectedTab != idx) btn.Background = Theme.BgCard; };
+                btn.MouseLeftButtonUp += (s, e) => SwitchOptTab(idx);
+                _optTabBtns[i] = btn;
+                tabBar.Children.Add(btn);
+            }
+            sp.Children.Add(tabBar);
+
+            // Build tweak catalog once
+            _optTweaks = SystemOptimizer.BuildTweaks();
+            _optToggles.Clear();
+
+            _optTabPanels[0] = BuildOptTweakCard("游戏与性能调优", "针对游戏帧稳定性、低延迟调度与后台录屏占用进行可控优化。", OptCategory.Gaming, null);
+            _optTabPanels[1] = BuildOptCleanupPanel();
+            _optTabPanels[2] = BuildOptVisualPanel();
+            _optTabPanels[3] = BuildOptStartupPanel();
+            _optTabPanels[4] = BuildOptNetworkPanel();
+            _optTabPanels[5] = BuildOptPrivacyPanel();
+            _optTabPanels[6] = BuildOptQuickActionsPanel();
+            _optTabPanels[7] = BuildOptRuntimesPanel();
+
+            _optTabHost = new ContentPresenter();
+            sp.Children.Add(_optTabHost);
+
+            SwitchOptTab(0);
+            return sp;
+        }
+
+        private void SwitchOptTab(int idx)
+        {
+            _optSelectedTab = idx;
+            _optTabHost.Content = _optTabPanels[idx];
+            for (int i = 0; i < _optTabBtns.Length; i++)
+            {
+                bool active = (i == idx);
+                var b = _optTabBtns[i];
+                if (b == null) continue;
+                b.Background = active ? Theme.AlphaBrush(Theme.CyanColor, 34) : Theme.BgCard;
+                b.BorderBrush = active ? Theme.AlphaBrush(Theme.CyanColor, 150) : Theme.Border;
+                ((TextBlock)b.Child).Foreground = active ? Theme.Cyan : Theme.TextSecondary;
+            }
+        }
+
+        private UIElement BuildOptTweakCard(string title, string sub, OptCategory cat, UIElement headerRight)
+        {
+            var stack = new StackPanel();
+            var header = new Grid { Margin = new Thickness(0, 0, 0, 12) };
+            header.ColumnDefinitions.Add(new ColumnDefinition { Width = new GridLength(1, GridUnitType.Star) });
+            header.ColumnDefinitions.Add(new ColumnDefinition { Width = GridLength.Auto });
+
+            var hLeft = new StackPanel { VerticalAlignment = VerticalAlignment.Center };
+            hLeft.Children.Add(new TextBlock { Text = title, FontSize = 14.5, FontWeight = FontWeights.SemiBold, Foreground = Theme.TextPrimary });
+            hLeft.Children.Add(new TextBlock { Text = sub, FontSize = 11.5, Foreground = Theme.TextSecondary, Margin = new Thickness(0, 3, 0, 0), TextWrapping = TextWrapping.Wrap });
+            Grid.SetColumn(hLeft, 0);
+            header.Children.Add(hLeft);
+
+            if (headerRight != null)
+            {
+                var rWrap = new ContentPresenter { Content = headerRight, VerticalAlignment = VerticalAlignment.Center, Margin = new Thickness(12, 0, 0, 0) };
+                Grid.SetColumn(rWrap, 1);
+                header.Children.Add(rWrap);
+            }
+            stack.Children.Add(header);
+
+            bool first = true;
+            foreach (var tw in _optTweaks.Where(x => x.Category == cat && x.IsAvailable))
+            {
+                stack.Children.Add(BuildOptTweakRow(tw, !first));
+                first = false;
+            }
+
+            return UiFactory.MakeCard(stack, new Thickness(18));
+        }
+
+        private Border BuildOptTweakRow(OptTweakInfo tw, bool topMargin)
+        {
+            var grid = new Grid();
+            grid.ColumnDefinitions.Add(new ColumnDefinition { Width = new GridLength(1, GridUnitType.Star) });
+            grid.ColumnDefinitions.Add(new ColumnDefinition { Width = GridLength.Auto });
+
+            var left = new StackPanel { VerticalAlignment = VerticalAlignment.Center, Margin = new Thickness(0, 0, 16, 0) };
+            var titleRow = new WrapPanel { VerticalAlignment = VerticalAlignment.Center };
+            titleRow.Children.Add(new TextBlock
+            {
+                Text = tw.Title,
+                FontSize = 13.5,
+                FontWeight = FontWeights.SemiBold,
+                Foreground = tw.IsAvailable ? Theme.TextPrimary : Theme.TextMuted
+            });
+            if (!string.IsNullOrEmpty(tw.HintTag))
+            {
+                titleRow.Children.Add(MakeOptPill(tw.HintTag, Theme.AmberColor));
+            }
+            if (tw.RequiresAdmin)
+            {
+                titleRow.Children.Add(MakeOptPill("管理员", Theme.BlueColor));
+            }
+            left.Children.Add(titleRow);
+            left.Children.Add(new TextBlock
+            {
+                Text = tw.Description,
+                FontSize = 11.5,
+                Foreground = Theme.TextSecondary,
+                TextWrapping = TextWrapping.Wrap,
+                Margin = new Thickness(0, 3, 0, 0)
+            });
+            Grid.SetColumn(left, 0);
+            grid.Children.Add(left);
+
+            var toggle = new ModernToggle { AccentColor = Theme.CyanColor, IsEnabled = tw.IsAvailable };
+            if (!tw.IsAvailable) toggle.Opacity = 0.4;
+            OptTweakInfo captured = tw;
+            toggle.Toggled += val =>
+            {
+                if (!captured.IsAvailable) return;
+                bool curState = !val;
+                var dlg = new OptConfirmDialog(
+                    captured.Title,
+                    captured.Description,
+                    curState ? "当前：已开启" : "当前：已关闭",
+                    curState,
+                    captured.HintTag,
+                    "开启",
+                    "关闭",
+                    captured.RequiresAdmin ? "此项修改系统级设置（HKLM / netsh），需要管理员权限，修改前将自动备份原值。" : "修改前将自动备份原始值，可随时在顶部「一键恢复默认」。",
+                    true) { Owner = this };
+                dlg.ShowDialog();
+
+                if (dlg.Choice == OptDialogChoice.Cancel)
+                {
+                    toggle.SetCheckedSilent(curState);
+                    return;
+                }
+
+                bool targetVal = (dlg.Choice == OptDialogChoice.Enable);
+                if (targetVal == curState)
+                {
+                    toggle.SetCheckedSilent(curState);
+                    return;
+                }
+
+                string err = captured.ApplyState(targetVal);
+                if (err != null)
+                {
+                    toggle.SetCheckedSilent(curState);
+                    AppendLog("[系统优化] " + captured.Title + " 失败: " + err);
+                    ShowToast(captured.Title + " 失败: " + err);
+                }
+                else
+                {
+                    toggle.SetCheckedSilent(targetVal);
+                    string tag = string.IsNullOrEmpty(captured.HintTag) ? "" : "（" + captured.HintTag + "）";
+                    string msg = (targetVal ? "已开启: " : "已关闭: ") + captured.Title + tag;
+                    AppendLog("[系统优化] " + msg);
+                    ShowToast(msg);
+                    UpdateOptBackupBadge();
+                }
+            };
+            _optToggles[tw.Id] = toggle;
+            var rWrap = new ContentPresenter { Content = toggle, VerticalAlignment = VerticalAlignment.Center };
+            Grid.SetColumn(rWrap, 1);
+            grid.Children.Add(rWrap);
+
+            return new Border
+            {
+                Background = Theme.BgInput,
+                BorderBrush = Theme.Border,
+                BorderThickness = new Thickness(1),
+                CornerRadius = new CornerRadius(10),
+                Padding = new Thickness(14, 11, 14, 11),
+                Margin = new Thickness(0, topMargin ? 10 : 0, 0, 0),
+                Child = grid
+            };
+        }
+
+        private static Border MakeOptPill(string text, System.Windows.Media.Color color)
+        {
+            return new Border
+            {
+                Background = Theme.AlphaBrush(color, 34),
+                BorderBrush = Theme.AlphaBrush(color, 110),
+                BorderThickness = new Thickness(1),
+                CornerRadius = new CornerRadius(5),
+                Padding = new Thickness(6, 1, 6, 1),
+                Margin = new Thickness(8, 0, 0, 0),
+                VerticalAlignment = VerticalAlignment.Center,
+                Child = new TextBlock
+                {
+                    Text = text,
+                    FontSize = 10,
+                    FontWeight = FontWeights.SemiBold,
+                    Foreground = new SolidColorBrush(color)
+                }
+            };
+        }
+
+        private UIElement BuildOptCleanupPanel()
+        {
+            var outer = new StackPanel();
+
+            // Memory release card
+            var memGrid = new Grid();
+            memGrid.ColumnDefinitions.Add(new ColumnDefinition { Width = new GridLength(1, GridUnitType.Star) });
+            memGrid.ColumnDefinitions.Add(new ColumnDefinition { Width = GridLength.Auto });
+
+            var memLeft = new StackPanel { VerticalAlignment = VerticalAlignment.Center };
+            memLeft.Children.Add(new TextBlock { Text = "释放空闲工作集内存", FontSize = 14.5, FontWeight = FontWeights.SemiBold, Foreground = Theme.TextPrimary });
+            memLeft.Children.Add(new TextBlock { Text = "调用系统 EmptyWorkingSet 临时回收后台进程暂未使用的内存页（若进程仍需使用会重新载入，不增加物理内存容量）。", FontSize = 11.5, Foreground = Theme.TextSecondary, TextWrapping = TextWrapping.Wrap, Margin = new Thickness(0, 3, 0, 0) });
+            _optRamText = new TextBlock { Text = "当前可用物理内存: 读取中...", FontSize = 12, Foreground = Theme.Cyan, FontFamily = Theme.MonoFont, Margin = new Thickness(0, 7, 0, 0) };
+            _optRamResultText = new TextBlock { Text = "", FontSize = 11.5, Foreground = Theme.Emerald, Margin = new Thickness(0, 2, 0, 0) };
+            memLeft.Children.Add(_optRamText);
+            memLeft.Children.Add(_optRamResultText);
+            Grid.SetColumn(memLeft, 0);
+            memGrid.Children.Add(memLeft);
+
+            Border ramBtn = null;
+            ramBtn = UiFactory.MakeButton("立即释放内存", Theme.EmeraldColor, () =>
+            {
+                if (_optBusy) return;
+                _optBusy = true;
+                ((TextBlock)ramBtn.Child).Text = "释放中...";
+                System.Threading.ThreadPool.QueueUserWorkItem(_ =>
+                {
+                    double freed, before, after;
+                    double count = SystemOptimizer.TrimWorkingSets(out freed, out before, out after);
+                    Dispatcher.BeginInvoke(new Action(() =>
+                    {
+                        _optBusy = false;
+                        ((TextBlock)ramBtn.Child).Text = "立即释放内存";
+                        _optRamText.Text = string.Format("当前可用物理内存: {0:0} MB", after);
+                        string msg = string.Format("已修剪 {0:0} 个进程工作集，可用内存 {1:0} → {2:0} MB（释放约 {3:0} MB）", count, before, after, freed);
+                        _optRamResultText.Text = msg;
+                        AppendLog("[系统优化] " + msg);
+                        ShowToast(string.Format("已释放约 {0:0} MB 内存", freed));
+                    }));
+                });
+            }, true);
+            ramBtn.VerticalAlignment = VerticalAlignment.Center;
+            ramBtn.Margin = new Thickness(14, 0, 0, 0);
+            Grid.SetColumn(ramBtn, 1);
+            memGrid.Children.Add(ramBtn);
+            outer.Children.Add(UiFactory.MakeCard(memGrid, new Thickness(18), new Thickness(0, 0, 0, 12)));
+
+            // Disk cache cleanup card
+            var diskStack = new StackPanel();
+            var diskHead = new Grid { Margin = new Thickness(0, 0, 0, 12) };
+            diskHead.ColumnDefinitions.Add(new ColumnDefinition { Width = new GridLength(1, GridUnitType.Star) });
+            diskHead.ColumnDefinitions.Add(new ColumnDefinition { Width = GridLength.Auto });
+
+            var dhLeft = new StackPanel();
+            dhLeft.Children.Add(new TextBlock { Text = "磁盘与缓存清理", FontSize = 14.5, FontWeight = FontWeights.SemiBold, Foreground = Theme.TextPrimary });
+            _optCleanSummaryText = new TextBlock { Text = "点击「扫描缓存」预览各分类可清理空间，默认仅勾选安全临时文件。", FontSize = 11.5, Foreground = Theme.TextSecondary, Margin = new Thickness(0, 3, 0, 0), TextWrapping = TextWrapping.Wrap };
+            dhLeft.Children.Add(_optCleanSummaryText);
+            Grid.SetColumn(dhLeft, 0);
+            diskHead.Children.Add(dhLeft);
+
+            var dBtns = new StackPanel { Orientation = Orientation.Horizontal, VerticalAlignment = VerticalAlignment.Center, Margin = new Thickness(12, 0, 0, 0) };
+            dBtns.Children.Add(UiFactory.MakeButton("扫描缓存", Theme.BlueColor, StartCleanupScan));
+            var cleanBtn = UiFactory.MakeButton("清理所选", Theme.CyanColor, StartCleanupRun, true);
+            cleanBtn.Margin = new Thickness(8, 0, 0, 0);
+            dBtns.Children.Add(cleanBtn);
+            Grid.SetColumn(dBtns, 1);
+            diskHead.Children.Add(dBtns);
+            diskStack.Children.Add(diskHead);
+
+            _optCleanListPanel = new StackPanel();
+            diskStack.Children.Add(_optCleanListPanel);
+            outer.Children.Add(UiFactory.MakeCard(diskStack, new Thickness(18)));
+            return outer;
+        }
+
+        private void StartCleanupScan()
+        {
+            if (_optBusy) return;
+            _optBusy = true;
+            _optCleanSummaryText.Text = "正在后台安全扫描缓存目录，请稍候...";
+            _optCleanSummaryText.Foreground = Theme.Cyan;
+
+            System.Threading.ThreadPool.QueueUserWorkItem(_ =>
+            {
+                var items = SystemOptimizer.ScanCleanupItems();
+                Dispatcher.BeginInvoke(new Action(() =>
+                {
+                    _optBusy = false;
+                    _optCleanupItems = items;
+                    RenderCleanupList();
+                }));
+            });
+        }
+
+        private void RenderCleanupList()
+        {
+            _optCleanListPanel.Children.Clear();
+            long selBytes = 0;
+            long totBytes = 0;
+            for (int i = 0; i < _optCleanupItems.Count; i++)
+            {
+                var item = _optCleanupItems[i];
+                totBytes += item.SizeBytes;
+                if (item.Selected) selBytes += item.SizeBytes;
+
+                var rowGrid = new Grid();
+                rowGrid.ColumnDefinitions.Add(new ColumnDefinition { Width = GridLength.Auto });
+                rowGrid.ColumnDefinitions.Add(new ColumnDefinition { Width = new GridLength(1, GridUnitType.Star) });
+                rowGrid.ColumnDefinitions.Add(new ColumnDefinition { Width = GridLength.Auto });
+
+                var cb = new CheckBox { IsChecked = item.Selected, VerticalAlignment = VerticalAlignment.Center, Margin = new Thickness(0, 0, 10, 0) };
+                CleanupItemInfo captured = item;
+                cb.Checked += (s, e) => { captured.Selected = true; UpdateCleanSummary(); };
+                cb.Unchecked += (s, e) => { captured.Selected = false; UpdateCleanSummary(); };
+                Grid.SetColumn(cb, 0);
+                rowGrid.Children.Add(cb);
+
+                var mid = new StackPanel { VerticalAlignment = VerticalAlignment.Center, Margin = new Thickness(0, 0, 12, 0) };
+                var titleRow = new WrapPanel();
+                titleRow.Children.Add(new TextBlock { Text = item.Title, FontSize = 13, FontWeight = FontWeights.SemiBold, Foreground = Theme.TextPrimary });
+                if (item.RequiresAdmin) titleRow.Children.Add(MakeOptPill("管理员", Theme.BlueColor));
+                mid.Children.Add(titleRow);
+                mid.Children.Add(new TextBlock { Text = item.Description, FontSize = 11.5, Foreground = Theme.TextSecondary, TextWrapping = TextWrapping.Wrap, Margin = new Thickness(0, 2, 0, 0) });
+                Grid.SetColumn(mid, 1);
+                rowGrid.Children.Add(mid);
+
+                var szCol = new StackPanel { VerticalAlignment = VerticalAlignment.Center, HorizontalAlignment = HorizontalAlignment.Right };
+                szCol.Children.Add(new TextBlock
+                {
+                    Text = SystemOptimizer.FormatBytes(item.SizeBytes),
+                    FontSize = 13,
+                    FontWeight = FontWeights.Bold,
+                    FontFamily = Theme.MonoFont,
+                    Foreground = item.SizeBytes > 0 ? Theme.Cyan : Theme.TextMuted,
+                    HorizontalAlignment = HorizontalAlignment.Right
+                });
+                szCol.Children.Add(new TextBlock
+                {
+                    Text = item.FileCount + " 项",
+                    FontSize = 10.5,
+                    Foreground = Theme.TextMuted,
+                    HorizontalAlignment = HorizontalAlignment.Right
+                });
+                Grid.SetColumn(szCol, 2);
+                rowGrid.Children.Add(szCol);
+
+                _optCleanListPanel.Children.Add(new Border
+                {
+                    Background = Theme.BgInput,
+                    BorderBrush = Theme.Border,
+                    BorderThickness = new Thickness(1),
+                    CornerRadius = new CornerRadius(10),
+                    Padding = new Thickness(14, 10, 14, 10),
+                    Margin = new Thickness(0, i == 0 ? 0 : 8, 0, 0),
+                    Child = rowGrid
+                });
+            }
+
+            _optCleanSummaryText.Text = string.Format("共发现 {0}，当前已勾选可清理 {1}（自动跳过正在占用的文件）。",
+                SystemOptimizer.FormatBytes(totBytes), SystemOptimizer.FormatBytes(selBytes));
+            _optCleanSummaryText.Foreground = Theme.TextSecondary;
+        }
+
+        private void UpdateCleanSummary()
+        {
+            long selBytes = _optCleanupItems.Where(x => x.Selected).Sum(x => x.SizeBytes);
+            long totBytes = _optCleanupItems.Sum(x => x.SizeBytes);
+            _optCleanSummaryText.Text = string.Format("共发现 {0}，当前已勾选可清理 {1}（自动跳过正在占用的文件）。",
+                SystemOptimizer.FormatBytes(totBytes), SystemOptimizer.FormatBytes(selBytes));
+        }
+
+        private void StartCleanupRun()
+        {
+            if (_optBusy) return;
+            if (_optCleanupItems.Count == 0) { StartCleanupScan(); return; }
+            var selected = _optCleanupItems.Where(x => x.Selected).ToList();
+            if (selected.Count == 0) { ShowToast("请至少勾选一个清理项"); return; }
+
+            if (selected.Any(x => x.Id == "recycle"))
+            {
+                var r = MessageBox.Show("已勾选「回收站」，清空后文件无法直接恢复，确定继续？", "确认清空回收站",
+                    MessageBoxButton.YesNo, MessageBoxImage.Warning);
+                if (r != MessageBoxResult.Yes) return;
+            }
+
+            _optBusy = true;
+            _optCleanSummaryText.Text = "正在清理所选项目...";
+            _optCleanSummaryText.Foreground = Theme.Cyan;
+
+            System.Threading.ThreadPool.QueueUserWorkItem(_ =>
+            {
+                long freed;
+                int del, skip;
+                string msg = SystemOptimizer.CleanSelectedItems(selected, out freed, out del, out skip);
+                var rescanned = SystemOptimizer.ScanCleanupItems();
+                // Keep user selection state after rescan
+                foreach (var n in rescanned)
+                {
+                    var old = _optCleanupItems.FirstOrDefault(x => x.Id == n.Id);
+                    if (old != null) n.Selected = old.Selected;
+                }
+                Dispatcher.BeginInvoke(new Action(() =>
+                {
+                    _optBusy = false;
+                    _optCleanupItems = rescanned;
+                    RenderCleanupList();
+                    _optCleanSummaryText.Text = msg;
+                    _optCleanSummaryText.Foreground = Theme.Emerald;
+                    AppendLog("[系统优化] " + msg);
+                    ShowToast("已释放 " + SystemOptimizer.FormatBytes(freed));
+                }));
+            });
+        }
+
+        private UIElement BuildOptStartupPanel()
+        {
+            var stack = new StackPanel();
+            var head = new Grid { Margin = new Thickness(0, 0, 0, 12) };
+            head.ColumnDefinitions.Add(new ColumnDefinition { Width = new GridLength(1, GridUnitType.Star) });
+            head.ColumnDefinitions.Add(new ColumnDefinition { Width = GridLength.Auto });
+
+            var hLeft = new StackPanel();
+            hLeft.Children.Add(new TextBlock { Text = "开机启动项管理", FontSize = 14.5, FontWeight = FontWeights.SemiBold, Foreground = Theme.TextPrimary });
+            hLeft.Children.Add(new TextBlock { Text = "采用与任务管理器一致的 StartupApproved 状态位，禁用不会删除原启动项，可随时恢复。", FontSize = 11.5, Foreground = Theme.TextSecondary, Margin = new Thickness(0, 3, 0, 0), TextWrapping = TextWrapping.Wrap });
+            _optTaskHintText = new TextBlock { Text = "第三方计划任务: 检测中...", FontSize = 11.5, Foreground = Theme.Cyan, Margin = new Thickness(0, 5, 0, 0) };
+            hLeft.Children.Add(_optTaskHintText);
+            Grid.SetColumn(hLeft, 0);
+            head.Children.Add(hLeft);
+
+            var rBtns = new StackPanel { Orientation = Orientation.Horizontal, VerticalAlignment = VerticalAlignment.Center, Margin = new Thickness(12, 0, 0, 0) };
+            rBtns.Children.Add(UiFactory.MakeButton("启动文件夹", Theme.BlueColor, () =>
+            {
+                string dir = Environment.GetFolderPath(Environment.SpecialFolder.Startup);
+                SystemIntegration.OpenProcessSafe(dir);
+            }));
+            var taskBtn = UiFactory.MakeButton("任务计划程序", Theme.TextSecondaryColor, () => SystemIntegration.OpenProcessSafe("taskschd.msc"));
+            taskBtn.Margin = new Thickness(8, 0, 0, 0);
+            rBtns.Children.Add(taskBtn);
+            Grid.SetColumn(rBtns, 1);
+            head.Children.Add(rBtns);
+            stack.Children.Add(head);
+
+            _optStartupListPanel = new StackPanel();
+            stack.Children.Add(_optStartupListPanel);
+            return UiFactory.MakeCard(stack, new Thickness(18));
+        }
+
+        private void RenderStartupList()
+        {
+            _optStartupListPanel.Children.Clear();
+            if (_optStartupItems.Count == 0)
+            {
+                _optStartupListPanel.Children.Add(new TextBlock { Text = "未发现注册表 Run 启动项。", FontSize = 12, Foreground = Theme.TextMuted, Margin = new Thickness(0, 6, 0, 6) });
+                return;
+            }
+            for (int i = 0; i < _optStartupItems.Count; i++)
+            {
+                var item = _optStartupItems[i];
+                var grid = new Grid();
+                grid.ColumnDefinitions.Add(new ColumnDefinition { Width = new GridLength(1, GridUnitType.Star) });
+                grid.ColumnDefinitions.Add(new ColumnDefinition { Width = GridLength.Auto });
+
+                var left = new StackPanel { VerticalAlignment = VerticalAlignment.Center, Margin = new Thickness(0, 0, 14, 0) };
+                var tRow = new WrapPanel();
+                tRow.Children.Add(new TextBlock { Text = item.Name, FontSize = 13, FontWeight = FontWeights.SemiBold, Foreground = Theme.TextPrimary });
+                tRow.Children.Add(MakeOptPill(item.ScopeLabel, item.RequiresAdmin ? Theme.BlueColor : Theme.EmeraldColor));
+                left.Children.Add(tRow);
+                string cmdShort = item.Command.Length > 92 ? item.Command.Substring(0, 92) + "..." : item.Command;
+                left.Children.Add(new TextBlock
+                {
+                    Text = cmdShort,
+                    ToolTip = item.Command,
+                    FontSize = 10.5,
+                    FontFamily = Theme.MonoFont,
+                    Foreground = Theme.TextMuted,
+                    Margin = new Thickness(0, 3, 0, 0)
+                });
+                Grid.SetColumn(left, 0);
+                grid.Children.Add(left);
+
+                var toggle = new ModernToggle { AccentColor = Theme.EmeraldColor };
+                toggle.SetCheckedSilent(item.IsEnabled);
+                StartupItemInfo captured = item;
+                toggle.Toggled += val =>
+                {
+                    string err = SystemOptimizer.SetStartupItemEnabled(captured, val);
+                    if (err != null)
+                    {
+                        toggle.SetCheckedSilent(!val);
+                        ShowToast("切换启动项失败: " + err);
+                        AppendLog("[系统优化] 启动项 " + captured.Name + " 切换失败: " + err);
+                    }
+                    else
+                    {
+                        string msg = (val ? "已启用启动项: " : "已禁用启动项: ") + captured.Name;
+                        ShowToast(msg);
+                        AppendLog("[系统优化] " + msg);
+                    }
+                };
+                var rWrap = new ContentPresenter { Content = toggle, VerticalAlignment = VerticalAlignment.Center };
+                Grid.SetColumn(rWrap, 1);
+                grid.Children.Add(rWrap);
+
+                _optStartupListPanel.Children.Add(new Border
+                {
+                    Background = Theme.BgInput,
+                    BorderBrush = Theme.Border,
+                    BorderThickness = new Thickness(1),
+                    CornerRadius = new CornerRadius(10),
+                    Padding = new Thickness(14, 9, 14, 9),
+                    Margin = new Thickness(0, i == 0 ? 0 : 8, 0, 0),
+                    Child = grid
+                });
+            }
+        }
+
+        private UIElement BuildOptNetworkPanel()
+        {
+            var outer = new StackPanel();
+            outer.Children.Add(BuildOptTweakCard("网络栈与延迟调优", "降低多线程多媒体限速及网游 TCP 小包等待延迟。", OptCategory.Network, null));
+
+            var dnsStack = new StackPanel();
+            dnsStack.Children.Add(new TextBlock { Text = "DNS 缓存与解析切换", FontSize = 14.5, FontWeight = FontWeights.SemiBold, Foreground = Theme.TextPrimary });
+            _optDnsText = new TextBlock { Text = "当前活动网卡: 读取中...", FontSize = 12, FontFamily = Theme.MonoFont, Foreground = Theme.Cyan, Margin = new Thickness(0, 5, 0, 10) };
+            dnsStack.Children.Add(_optDnsText);
+
+            var row = new WrapPanel { VerticalAlignment = VerticalAlignment.Center };
+            _optDnsBox = new ComboBox { Width = 290, Margin = new Thickness(0, 0, 10, 6) };
+            foreach (var p in SystemOptimizer.DnsPresets) _optDnsBox.Items.Add(p);
+            _optDnsBox.SelectedIndex = 0;
+            row.Children.Add(_optDnsBox);
+
+            var applyDnsBtn = UiFactory.MakeButton("应用 DNS", Theme.CyanColor, () =>
+            {
+                var preset = _optDnsBox.SelectedItem as DnsPreset;
+                string msg = SystemOptimizer.ApplyDnsPreset(preset);
+                _optDnsText.Text = "当前活动网卡: " + SystemOptimizer.GetActiveNicDnsSummary();
+                AppendLog("[系统优化] " + msg);
+                ShowToast(msg);
+            }, true);
+            applyDnsBtn.Margin = new Thickness(0, 0, 8, 6);
+            row.Children.Add(applyDnsBtn);
+
+            var flushBtn = UiFactory.MakeButton("刷新 DNS 缓存", Theme.BlueColor, () =>
+            {
+                string msg = SystemOptimizer.FlushDnsCache();
+                AppendLog("[系统优化] " + msg);
+                ShowToast(msg);
+            });
+            flushBtn.Margin = new Thickness(0, 0, 8, 6);
+            row.Children.Add(flushBtn);
+
+            Border benchBtn = null;
+            benchBtn = UiFactory.MakeButton("DNS 测速", Theme.EmeraldColor, () =>
+            {
+                if (_optBusy) return;
+                _optBusy = true;
+                ((TextBlock)benchBtn.Child).Text = "测速中...";
+                _optDnsBenchText.Text = "正在并发向各公共 DNS 发送真实 UDP 53 解析请求（每组 3 轮）...";
+                _optDnsBenchText.Foreground = Theme.Cyan;
+
+                System.Threading.ThreadPool.QueueUserWorkItem(_ =>
+                {
+                    var results = SystemOptimizer.BenchmarkDnsPresets();
+                    string currentPrimary = SystemOptimizer.GetActiveNicPrimaryDns();
+                    Dispatcher.BeginInvoke(new Action(() =>
+                    {
+                        _optBusy = false;
+                        ((TextBlock)benchBtn.Child).Text = "DNS 测速";
+
+                        var best = results.FirstOrDefault(r => r.IsReachable);
+                        if (best == null)
+                        {
+                            _optDnsBenchText.Text = "测速完成：所有候选 DNS 均超时，请检查网络连接。";
+                            _optDnsBenchText.Foreground = Theme.Amber;
+                            MessageBox.Show("所有候选 DNS 均未在超时内响应，请检查当前网络连接。", "DNS 延迟测试",
+                                MessageBoxButton.OK, MessageBoxImage.Warning);
+                            return;
+                        }
+
+                        _optDnsBenchText.Text = string.Format("推荐 DNS: {0}（平均 {1:0.0} ms，最快 {2:0.0} ms，成功率 {3}/{4}）",
+                            best.Preset.Name, best.AvgMs, best.MinMs, best.SuccessCount, best.TotalRounds);
+                        _optDnsBenchText.Foreground = Theme.Emerald;
+                        AppendLog("[系统优化] DNS 测速完成，最快: " + best.Preset.Name + string.Format(" ({0:0.0} ms)", best.AvgMs));
+
+                        var dlg = new DnsTestDialog(results, currentPrimary) { Owner = this };
+                        dlg.ShowDialog();
+                        if (dlg.ShouldApply && dlg.RecommendedPreset != null)
+                        {
+                            string msg = SystemOptimizer.ApplyDnsPreset(dlg.RecommendedPreset);
+                            _optDnsText.Text = "当前活动网卡: " + SystemOptimizer.GetActiveNicDnsSummary();
+                            for (int i = 0; i < _optDnsBox.Items.Count; i++)
+                            {
+                                var p = _optDnsBox.Items[i] as DnsPreset;
+                                if (p != null && p.Id == dlg.RecommendedPreset.Id) { _optDnsBox.SelectedIndex = i; break; }
+                            }
+                            AppendLog("[系统优化] " + msg);
+                            ShowToast(msg);
+                        }
+                    }));
+                });
+            }, false);
+            benchBtn.Margin = new Thickness(0, 0, 0, 6);
+            row.Children.Add(benchBtn);
+
+            dnsStack.Children.Add(row);
+            _optDnsBenchText = new TextBlock
+            {
+                Text = "提示：点击「DNS 测速」会使用真实 UDP 53 查询测试各 DNS 延迟，并弹窗推荐最快方案。",
+                FontSize = 11.5,
+                Foreground = Theme.TextSecondary,
+                TextWrapping = TextWrapping.Wrap,
+                Margin = new Thickness(0, 4, 0, 0)
+            };
+            dnsStack.Children.Add(_optDnsBenchText);
+            dnsStack.Children.Add(new TextBlock
+            {
+                Text = "修改 DNS 需要管理员权限，切换后会自动刷新本地解析缓存。",
+                FontSize = 11,
+                Foreground = Theme.TextMuted,
+                Margin = new Thickness(0, 3, 0, 0)
+            });
+
+            outer.Children.Add(UiFactory.MakeCard(dnsStack, new Thickness(18), new Thickness(0, 12, 0, 0)));
+            return outer;
+        }
+
+        private UIElement BuildOptVisualPanel()
+        {
+            var outer = new StackPanel();
+            outer.Children.Add(BuildOptTweakCard("响应速度与视觉特效", "减少菜单与动画等待，或恢复 Win11 经典右键菜单与完整关机。", OptCategory.Visual,
+                UiFactory.MakeButton("重启资源管理器", Theme.BlueColor, () =>
+                {
+                    string msg = SystemOptimizer.RestartExplorer();
+                    AppendLog("[系统优化] " + msg);
+                    ShowToast(msg);
+                })));
+
+            // Native win32kbase.sys RawMouseThrottle control
+            var mrStack = new StackPanel();
+            var mrHead = new Grid();
+            mrHead.ColumnDefinitions.Add(new ColumnDefinition { Width = new GridLength(1, GridUnitType.Star) });
+            mrHead.ColumnDefinitions.Add(new ColumnDefinition { Width = GridLength.Auto });
+
+            var mrLeft = new StackPanel { VerticalAlignment = VerticalAlignment.Center, Margin = new Thickness(0, 0, 14, 0) };
+            var mrTitleRow = new WrapPanel();
+            mrTitleRow.Children.Add(new TextBlock
+            {
+                Text = "后台鼠标消息速率限制（RawMouseThrottle）",
+                FontSize = 14,
+                FontWeight = FontWeights.SemiBold,
+                Foreground = Theme.TextPrimary
+            });
+            mrTitleRow.Children.Add(MakeOptPill("注销/重启生效", Theme.AmberColor));
+            mrLeft.Children.Add(mrTitleRow);
+            mrLeft.Children.Add(new TextBlock
+            {
+                Text = "控制 Windows 11 内核 win32kbase.sys 对后台窗口原始鼠标消息的节流频率（HKCU\\Control Panel\\Mouse）。",
+                FontSize = 11.5,
+                Foreground = Theme.TextSecondary,
+                TextWrapping = TextWrapping.Wrap,
+                Margin = new Thickness(0, 3, 0, 0)
+            });
+            _optMouseRateText = new TextBlock
+            {
+                Text = "当前值: 读取中...",
+                FontSize = 12,
+                FontFamily = Theme.MonoFont,
+                FontWeight = FontWeights.Bold,
+                Foreground = Theme.Emerald,
+                Margin = new Thickness(0, 6, 0, 0)
+            };
+            mrLeft.Children.Add(_optMouseRateText);
+            Grid.SetColumn(mrLeft, 0);
+            mrHead.Children.Add(mrLeft);
+
+            var mrRight = new StackPanel { Orientation = Orientation.Horizontal, VerticalAlignment = VerticalAlignment.Center };
+            _optMouseRateBox = new ComboBox { Width = 196, VerticalAlignment = VerticalAlignment.Center };
+            foreach (var p in SystemOptimizer.MouseThrottlePresets) _optMouseRateBox.Items.Add(p);
+            _optMouseRateBox.SelectedIndex = 1; // 125 Hz default
+            mrRight.Children.Add(_optMouseRateBox);
+
+            var applyBtn = UiFactory.MakeButton("应用", Theme.CyanColor, () =>
+            {
+                var preset = _optMouseRateBox.SelectedItem as MouseThrottlePreset;
+                if (preset == null) return;
+                string err = SystemOptimizer.ApplyMouseThrottle(preset);
+                if (err != null)
+                {
+                    AppendLog("[系统优化] 后台鼠标消息速率设置失败: " + err);
+                    ShowToast("设置失败: " + err);
+                }
+                else
+                {
+                    SyncMouseThrottleUi();
+                    string msg = "后台鼠标消息速率已设为: " + preset.Label + "（注销或重启生效）";
+                    AppendLog("[系统优化] " + msg);
+                    ShowToast(msg);
+                    UpdateOptBackupBadge();
+                }
+            }, true);
+            applyBtn.Margin = new Thickness(8, 0, 0, 0);
+            mrRight.Children.Add(applyBtn);
+
+            Grid.SetColumn(mrRight, 1);
+            mrHead.Children.Add(mrRight);
+            mrStack.Children.Add(mrHead);
+
+            outer.Children.Add(UiFactory.MakeCard(mrStack, new Thickness(18), new Thickness(0, 12, 0, 0)));
+            return outer;
+        }
+
+        private void SyncMouseThrottleUi()
+        {
+            if (_optMouseRateText == null || _optMouseRateBox == null) return;
+            int dur;
+            bool forced;
+            bool enabled = SystemOptimizer.GetMouseThrottleState(out dur, out forced);
+            _optMouseRateText.Text = "当前值: " + SystemOptimizer.GetMouseThrottleSummary();
+            _optMouseRateText.Foreground = enabled ? Theme.Emerald : Theme.TextSecondary;
+
+            for (int i = 0; i < _optMouseRateBox.Items.Count; i++)
+            {
+                var p = _optMouseRateBox.Items[i] as MouseThrottlePreset;
+                if (p == null) continue;
+                if (!enabled && !p.Enabled) { _optMouseRateBox.SelectedIndex = i; return; }
+                if (enabled && p.Enabled && p.DurationMs == dur) { _optMouseRateBox.SelectedIndex = i; return; }
+            }
+        }
+
+        private UIElement BuildOptQuickActionsPanel()
+        {
+            var grid = new Grid();
+            grid.ColumnDefinitions.Add(new ColumnDefinition { Width = new GridLength(1, GridUnitType.Star) });
+            grid.ColumnDefinitions.Add(new ColumnDefinition { Width = new GridLength(12) });
+            grid.ColumnDefinitions.Add(new ColumnDefinition { Width = new GridLength(1, GridUnitType.Star) });
+            grid.RowDefinitions.Add(new RowDefinition { Height = GridLength.Auto });
+            grid.RowDefinitions.Add(new RowDefinition { Height = new GridLength(12) });
+            grid.RowDefinitions.Add(new RowDefinition { Height = GridLength.Auto });
+
+            // Card 1: 软件相关
+            var c1 = MakeQuickGroupCard("软件相关", new[]
+            {
+                MakeQuickActionBtn("加速器 / 拨号修复", "恢复 RasMan / NlaSvc / netprofm 等拨号网络服务并刷新 DNS", Theme.CyanColor, () =>
+                    RunQuickActionWithConfirm("加速器 / 拨号修复", "将恢复 RasMan、RasAuto、SstpSvc、TapiSrv、Dhcp、Dnscache、NlaSvc、netprofm 服务启动类型并刷新 DNS 缓存。", null, SystemOptimizer.RepairAcceleratorDialup)),
+                MakeQuickActionBtn("Hypervisor 引导（VT-X/D）", "开关 bcdedit hypervisorlaunchtype（需重启，影响 Hyper-V/WSL2）", Theme.AmberColor, () =>
+                {
+                    string st = SystemOptimizer.GetHypervisorLaunchState();
+                    bool? curOn = st == "auto" ? (bool?)true : (st == "off" ? (bool?)false : null);
+                    var dlg = new OptConfirmDialog(
+                        "Hypervisor 引导（VT-X/D 冲突切换）",
+                        "关闭（off）可释放虚拟化占用以解决部分游戏 VT-X/D 弹窗；开启（auto）用于 Hyper-V、WSL2、Docker 与部分模拟器。",
+                        "当前：" + st,
+                        curOn, "需重启",
+                        "开启 (auto)",
+                        "关闭 (off)",
+                        "切换后必须重启电脑才会生效；若平时使用 WSL2 或虚拟机请保持开启。",
+                        true) { Owner = this };
+                    dlg.ShowDialog();
+                    if (dlg.Choice == OptDialogChoice.Cancel) return;
+                    bool en = (dlg.Choice == OptDialogChoice.Enable);
+                    RunQuickActionAsync("Hypervisor 引导", () => SystemOptimizer.SetHypervisorLaunchType(en));
+                }),
+                MakeQuickActionBtn("模拟器 / VT 修复", "启用虚拟机平台与 Hypervisor 启动项（需重启）", Theme.EmeraldColor, () =>
+                    RunQuickActionWithConfirm("模拟器 / VT 修复", "将执行 hypervisorlaunchtype auto 并启用 VirtualMachinePlatform / HypervisorPlatform 功能。", "需重启", SystemOptimizer.EnableEmulatorVirtualization)),
+                MakeQuickActionBtn("内存完整性 (HVCI)", "开启或关闭 HVCI（部分外服反作弊要求开启，关闭会降低安全性）", Theme.EmeraldColor, () =>
+                {
+                    bool cur = SystemOptimizer.GetHvciEnabled();
+                    var dlg = new OptConfirmDialog(
+                        "内存完整性 (HVCI)",
+                        "控制 Windows 内核隔离中的「内存完整性」开关。部分外服游戏（如无畏契约国际服）要求开启；部分老旧驱动或反作弊可能要求关闭。",
+                        cur ? "当前：已开启" : "当前：已关闭",
+                        cur, "需重启",
+                        "开启 HVCI",
+                        "关闭 HVCI",
+                        "关闭内存完整性会降低系统内核防护能力；修改前会自动备份原值。",
+                        true) { Owner = this };
+                    dlg.ShowDialog();
+                    if (dlg.Choice == OptDialogChoice.Cancel) return;
+                    bool en = (dlg.Choice == OptDialogChoice.Enable);
+                    RunQuickActionAsync("内存完整性 (HVCI)", () => SystemOptimizer.SetHvciEnabled(en));
+                }),
+                MakeQuickActionBtn("Hyper-V 全功能修复", "启用 Hyper-V 全部功能与 Hypervisor 引导（需专业版及重启）", Theme.BlueColor, () =>
+                    RunQuickActionWithConfirm("Hyper-V 全功能修复", "将启用 Microsoft-Hyper-V 全部功能并设置 hypervisorlaunchtype auto，耗时可能较长。", "需专业版/重启", SystemOptimizer.EnableHyperVFull))
+            });
+            Grid.SetRow(c1, 0); Grid.SetColumn(c1, 0); grid.Children.Add(c1);
+
+            // Card 2: 系统相关
+            var c2 = MakeQuickGroupCard("系统相关", new[]
+            {
+                MakeQuickActionBtn("即插即用设备检测 (PlugPlay)", "将 PlugPlay 与 ShellHWDetection 设为自动并启动", Theme.CyanColor, () =>
+                {
+                    var dlg = new OptConfirmDialog(
+                        "启用即插即用设备检测",
+                        "将 Windows PlugPlay 与 ShellHWDetection 服务设为自动启动并立即启动（此服务为设备正常工作所必需，不提供关闭选项）。",
+                        "系统关键服务",
+                        true, "安全",
+                        "确认开启", null, null, false) { Owner = this };
+                    dlg.ShowDialog();
+                    if (dlg.Choice == OptDialogChoice.Enable)
+                        RunQuickActionAsync("启用即插即用设备检测", SystemOptimizer.EnablePlugAndPlay);
+                }),
+                MakeQuickActionBtn("数据执行保护 (DEP)", "开启或关闭系统 DEP 保护（默认推荐 OptIn 开启，需重启）", Theme.EmeraldColor, () =>
+                {
+                    string dep = SystemOptimizer.GetDepState();
+                    bool? curOn = string.Equals(dep, "AlwaysOff", StringComparison.OrdinalIgnoreCase) ? (bool?)false
+                        : (dep == "未知" ? (bool?)null : (bool?)true);
+                    var dlg = new OptConfirmDialog(
+                        "数据执行保护 (DEP)",
+                        "DEP 可防止恶意代码在数据内存页中执行。请选择将其设为标准保护模式 (OptIn) 或关闭 (AlwaysOff)。",
+                        "当前：" + dep,
+                        curOn, "需重启",
+                        "开启 (OptIn)",
+                        "关闭 (AlwaysOff)",
+                        "注意：关闭 DEP 会显著降低系统安全性，仅建议用于排查极少数老旧程序兼容性。",
+                        true) { Owner = this };
+                    dlg.ShowDialog();
+                    if (dlg.Choice == OptDialogChoice.Cancel) return;
+                    bool en = (dlg.Choice == OptDialogChoice.Enable);
+                    RunQuickActionAsync("数据执行保护 (DEP)", () => SystemOptimizer.SetDepEnabled(en));
+                }),
+                MakeQuickActionBtn("控制流保护 (CFG)", "开启或关闭系统级 Control Flow Guard（需重启）", Theme.EmeraldColor, () =>
+                {
+                    var dlg = new OptConfirmDialog(
+                        "控制流保护 (CFG)",
+                        "通过 Set-ProcessMitigation 控制 Windows 系统级控制流保护 (CFG)。",
+                        "系统安全缓解",
+                        null, "需重启",
+                        "开启 CFG",
+                        "关闭 CFG",
+                        "注意：关闭 CFG 会降低系统防漏洞利用能力，如无明确兼容性问题请保持开启。",
+                        true) { Owner = this };
+                    dlg.ShowDialog();
+                    if (dlg.Choice == OptDialogChoice.Cancel) return;
+                    bool en = (dlg.Choice == OptDialogChoice.Enable);
+                    RunQuickActionAsync("控制流保护 (CFG)", () => SystemOptimizer.SetCfgEnabled(en));
+                }),
+                MakeQuickActionBtn("修复网络图标", "恢复主动探测并重启 NlaSvc / netprofm / Wcmsvc", Theme.BlueColor, () =>
+                    RunQuickActionWithConfirm("修复网络图标", "将恢复 EnableActiveProbing=1 并重启 NlaSvc、netprofm 与 Wcmsvc 服务。", null, SystemOptimizer.RepairNetworkIcon)),
+                MakeQuickActionBtn("同步系统时间", "启动 w32time 服务并强制同步 NTP 时间", Theme.CyanColor, () =>
+                    RunQuickActionWithConfirm("同步系统时间", "将启动 w32time 时间服务并强制执行一次 NTP 网络校时。", null, SystemOptimizer.SyncSystemTime)),
+                MakeQuickActionBtn("重置 hosts", "先自动备份原文件，再恢复默认 hosts 并刷新 DNS", Theme.AmberColor, () =>
+                    RunQuickActionWithConfirm("重置 hosts", "将先备份当前 hosts 文件到同目录（hosts.bak.<时间戳>），然后重置为系统默认内容并刷新 DNS 缓存。", "自动备份", SystemOptimizer.ResetHostsFile))
+            });
+            Grid.SetRow(c2, 0); Grid.SetColumn(c2, 2); grid.Children.Add(c2);
+
+            // Card 3: 快捷入口
+            var c3 = MakeQuickGroupCard("快捷入口", new[]
+            {
+                MakeQuickActionBtn("调整声音设置", "打开 Windows 声音设置", Theme.BlueColor, () => SystemIntegration.OpenProcessSafe("ms-settings:sound")),
+                MakeQuickActionBtn("更改分辨率和刷新率", "打开显示设置与刷新率入口", Theme.BlueColor, () => SystemIntegration.OpenProcessSafe("ms-settings:display")),
+                MakeQuickActionBtn("打开显示卡设置", "打开 Windows 图形性能设置（通用）", Theme.BlueColor, () => SystemIntegration.OpenProcessSafe("ms-settings:display-advancedgraphics")),
+                MakeQuickActionBtn("更改日期和时间", "打开日期、时间与时区设置", Theme.BlueColor, () => SystemIntegration.OpenProcessSafe("ms-settings:dateandtime")),
+                MakeQuickActionBtn("更改语言和区域", "打开语言与区域格式设置", Theme.BlueColor, () => SystemIntegration.OpenProcessSafe("ms-settings:regionformatting")),
+                MakeQuickActionBtn("打开内核隔离（安全中心）", "直达 Windows 安全中心内核隔离 / 内存完整性设置页", Theme.BlueColor, () => SystemIntegration.OpenProcessSafe("windowsdefender://coreisolation")),
+                MakeQuickActionBtn("重启进入 BIOS", "通过 UEFI 固件命令直接重启进入 BIOS", Theme.CrimsonColor, () =>
+                {
+                    var dlg = new OptConfirmDialog(
+                        "重启进入 BIOS",
+                        "电脑将立即重启并进入 UEFI / BIOS 设置界面！",
+                        "高风险操作",
+                        null, "立即重启",
+                        "立即重启", null,
+                        "请确保已保存所有未完成的工作与打开的文档。",
+                        false) { Owner = this };
+                    dlg.ShowDialog();
+                    if (dlg.Choice != OptDialogChoice.Enable) return;
+                    string msg = SystemOptimizer.RebootToBios();
+                    AppendLog("[快捷操作] " + msg);
+                    ShowToast(msg);
+                })
+            });
+            Grid.SetRow(c3, 2); Grid.SetColumn(c3, 0); grid.Children.Add(c3);
+
+            // Card 4: 实用工具 (only genuinely working built-in tools)
+            var c4 = MakeQuickGroupCard("实用工具", new[]
+            {
+                MakeQuickActionBtn("启动项管理", "跳转至内置「启动项」标签页", Theme.EmeraldColor, () => SwitchOptTab(3)),
+                MakeQuickActionBtn("中断亲和状态查看", "内置只读检测 PCI 设备 MSI 与中断亲和策略", Theme.CyanColor, () =>
+                {
+                    var items = SystemOptimizer.ReadPciInterruptStatus();
+                    var dlg = new InterruptStatusDialog(items) { Owner = this };
+                    dlg.ShowDialog();
+                })
+            });
+            c4.VerticalAlignment = VerticalAlignment.Top;
+            Grid.SetRow(c4, 2); Grid.SetColumn(c4, 2); grid.Children.Add(c4);
+
+            return grid;
+        }
+
+        private Border MakeQuickGroupCard(string title, Border[] buttons)
+        {
+            var stack = new StackPanel();
+            stack.Children.Add(new TextBlock
+            {
+                Text = title,
+                FontSize = 15,
+                FontWeight = FontWeights.Bold,
+                Foreground = Theme.TextPrimary,
+                Margin = new Thickness(0, 0, 0, 12)
+            });
+            for (int i = 0; i < buttons.Length; i++)
+            {
+                buttons[i].Margin = new Thickness(0, i == 0 ? 0 : 8, 0, 0);
+                stack.Children.Add(buttons[i]);
+            }
+            return UiFactory.MakeCard(stack, new Thickness(16));
+        }
+
+        private Border MakeQuickActionBtn(string title, string tooltip, System.Windows.Media.Color accent, Action onClick)
+        {
+            var normalBg = Theme.BgInput;
+            var hoverBg = Theme.AlphaBrush(accent, 32);
+            var normalBorder = Theme.Border;
+            var hoverBorder = Theme.AlphaBrush(accent, 140);
+
+            var tb = new TextBlock
+            {
+                Text = title,
+                FontSize = 12.5,
+                FontWeight = FontWeights.SemiBold,
+                Foreground = accent == Theme.TextMutedColor ? Theme.TextSecondary : Theme.TextPrimary,
+                HorizontalAlignment = HorizontalAlignment.Center,
+                VerticalAlignment = VerticalAlignment.Center
+            };
+            var b = new Border
+            {
+                Background = normalBg,
+                BorderBrush = normalBorder,
+                BorderThickness = new Thickness(1),
+                CornerRadius = new CornerRadius(8),
+                Padding = new Thickness(12, 9, 12, 9),
+                Cursor = Cursors.Hand,
+                ToolTip = tooltip,
+                Child = tb
+            };
+            b.MouseEnter += (s, e) => { b.Background = hoverBg; b.BorderBrush = hoverBorder; };
+            b.MouseLeave += (s, e) => { b.Background = normalBg; b.BorderBrush = normalBorder; };
+            b.MouseLeftButtonUp += (s, e) => { if (onClick != null) onClick(); };
+            return b;
+        }
+
+        private void RunQuickActionWithConfirm(string title, string confirmMsg, string hintTag, Func<string> action)
+        {
+            var dlg = new OptConfirmDialog(
+                title, confirmMsg, null, null, hintTag,
+                "确认执行", null, null, false) { Owner = this };
+            dlg.ShowDialog();
+            if (dlg.Choice != OptDialogChoice.Enable) return;
+            RunQuickActionAsync(title, action);
+        }
+
+        private void RunQuickActionAsync(string title, Func<string> action)
+        {
+            if (_optBusy) { ShowToast("有其他操作正在执行，请稍候"); return; }
+            _optBusy = true;
+            ShowToast("正在执行: " + title + "...");
+            System.Threading.ThreadPool.QueueUserWorkItem(_ =>
+            {
+                string msg;
+                try { msg = action(); }
+                catch (Exception ex) { msg = "执行失败: " + ex.Message; }
+                Dispatcher.BeginInvoke(new Action(() =>
+                {
+                    _optBusy = false;
+                    AppendLog("[快捷操作] " + msg);
+                    ShowToast(msg);
+                    MessageBox.Show(msg, title, MessageBoxButton.OK, MessageBoxImage.Information);
+                }));
+            });
+        }
+
+        private UIElement BuildOptRuntimesPanel()
+        {
+            var stack = new StackPanel();
+            var head = new Grid { Margin = new Thickness(0, 0, 0, 12) };
+            head.ColumnDefinitions.Add(new ColumnDefinition { Width = new GridLength(1, GridUnitType.Star) });
+            head.ColumnDefinitions.Add(new ColumnDefinition { Width = GridLength.Auto });
+
+            var hLeft = new StackPanel { VerticalAlignment = VerticalAlignment.Center };
+            hLeft.Children.Add(new TextBlock { Text = "运行库检测与安装", FontSize = 14.5, FontWeight = FontWeights.SemiBold, Foreground = Theme.TextPrimary });
+            _optRuntimeSummaryText = new TextBlock
+            {
+                Text = "正在检测 Visual C++ / DirectX / WebView2 / .NET 安装状态...",
+                FontSize = 11.5,
+                Foreground = Theme.TextSecondary,
+                Margin = new Thickness(0, 3, 0, 0),
+                TextWrapping = TextWrapping.Wrap
+            };
+            hLeft.Children.Add(_optRuntimeSummaryText);
+            Grid.SetColumn(hLeft, 0);
+            head.Children.Add(hLeft);
+
+            var btns = new StackPanel { Orientation = Orientation.Horizontal, VerticalAlignment = VerticalAlignment.Center, Margin = new Thickness(12, 0, 0, 0) };
+            btns.Children.Add(UiFactory.MakeButton("重新检测", Theme.BlueColor, RefreshRuntimesUi));
+            var installAllBtn = UiFactory.MakeButton("一键安装全部缺失", Theme.CyanColor, StartInstallMissingRuntimes, true);
+            installAllBtn.Margin = new Thickness(8, 0, 0, 0);
+            btns.Children.Add(installAllBtn);
+            Grid.SetColumn(btns, 1);
+            head.Children.Add(btns);
+            stack.Children.Add(head);
+
+            _optRuntimeListPanel = new StackPanel();
+            stack.Children.Add(_optRuntimeListPanel);
+
+            stack.Children.Add(new TextBlock
+            {
+                Text = "说明：安装包直连微软官方 HTTPS（TLS 1.2 + 域名与签名校验）。DirectX 旧版运行库与系统自带 .NET Framework 无官方卸载器，故不显示卸载按钮。",
+                FontSize = 11,
+                Foreground = Theme.TextMuted,
+                Margin = new Thickness(0, 12, 0, 0),
+                TextWrapping = TextWrapping.Wrap
+            });
+
+            return UiFactory.MakeCard(stack, new Thickness(18));
+        }
+
+        private void RefreshRuntimesUi()
+        {
+            if (_optRuntimeListPanel == null) return;
+            _optRuntimeItems = RuntimeManager.DetectAll();
+            int installedCnt = _optRuntimeItems.Count(x => x.Installed);
+            int missingCnt = _optRuntimeItems.Count - installedCnt;
+            _optRuntimeSummaryText.Text = missingCnt == 0
+                ? string.Format("已安装全部 {0}/{1} 项常见运行库，状态完整。", installedCnt, _optRuntimeItems.Count)
+                : string.Format("已安装 {0}/{1} 项，缺失 {2} 项（建议按需安装）。", installedCnt, _optRuntimeItems.Count, missingCnt);
+            _optRuntimeSummaryText.Foreground = missingCnt == 0 ? Theme.Emerald : Theme.Amber;
+
+            _optRuntimeListPanel.Children.Clear();
+            for (int i = 0; i < _optRuntimeItems.Count; i++)
+            {
+                var item = _optRuntimeItems[i];
+                var row = new Grid();
+                row.ColumnDefinitions.Add(new ColumnDefinition { Width = new GridLength(1, GridUnitType.Star) });
+                row.ColumnDefinitions.Add(new ColumnDefinition { Width = GridLength.Auto });
+
+                var left = new StackPanel { VerticalAlignment = VerticalAlignment.Center, Margin = new Thickness(0, 0, 14, 0) };
+                var titleRow = new WrapPanel { VerticalAlignment = VerticalAlignment.Center };
+                titleRow.Children.Add(new TextBlock
+                {
+                    Text = item.Name,
+                    FontSize = 13,
+                    FontWeight = FontWeights.SemiBold,
+                    Foreground = Theme.TextPrimary
+                });
+                titleRow.Children.Add(MakeOptPill(item.Category, item.Category == "C++" ? Theme.BlueColor : (item.Category == "DirectX" ? Theme.PurpleColor : (item.Category == "WebView2" ? Theme.CyanColor : Theme.EmeraldColor))));
+                titleRow.Children.Add(MakeOptPill(item.Installed ? ("已安装 · " + item.StatusDetail) : ("缺失 · " + item.StatusDetail),
+                    item.Installed ? Theme.EmeraldColor : Theme.AmberColor));
+                left.Children.Add(titleRow);
+
+                var descTb = new TextBlock
+                {
+                    Text = item.Description,
+                    FontSize = 11.5,
+                    Foreground = Theme.TextSecondary,
+                    TextWrapping = TextWrapping.Wrap,
+                    Margin = new Thickness(0, 3, 0, 0)
+                };
+                left.Children.Add(descTb);
+                Grid.SetColumn(left, 0);
+                row.Children.Add(left);
+
+                var btnRow = new StackPanel { Orientation = Orientation.Horizontal, VerticalAlignment = VerticalAlignment.Center };
+                RuntimeItemInfo captured = item;
+                TextBlock capturedDesc = descTb;
+
+                if (item.Installed && item.CanUninstall)
+                {
+                    Border unBtn = null;
+                    unBtn = UiFactory.MakeButton("卸载", Theme.AmberColor, () =>
+                    {
+                        StartUninstallSingleRuntime(captured, capturedDesc, unBtn);
+                    });
+                    unBtn.Margin = new Thickness(0, 0, 8, 0);
+                    btnRow.Children.Add(unBtn);
+                }
+
+                Border actBtn = null;
+                actBtn = UiFactory.MakeButton(item.Installed ? "修复/重装" : "安装", item.Installed ? Theme.TextSecondaryColor : Theme.CyanColor, () =>
+                {
+                    StartInstallSingleRuntime(captured, capturedDesc, actBtn);
+                }, !item.Installed);
+                btnRow.Children.Add(actBtn);
+                Grid.SetColumn(btnRow, 1);
+                row.Children.Add(btnRow);
+
+                _optRuntimeListPanel.Children.Add(new Border
+                {
+                    Background = Theme.BgInput,
+                    BorderBrush = item.Installed ? Theme.Border : Theme.AlphaBrush(Theme.AmberColor, 100),
+                    BorderThickness = new Thickness(1),
+                    CornerRadius = new CornerRadius(10),
+                    Padding = new Thickness(14, 10, 14, 10),
+                    Margin = new Thickness(0, i == 0 ? 0 : 8, 0, 0),
+                    Child = row
+                });
+            }
+        }
+
+        private void StartUninstallSingleRuntime(RuntimeItemInfo item, TextBlock statusLine, Border btn)
+        {
+            if (_optBusy) { ShowToast("有其他任务正在执行，请稍候"); return; }
+            string warn = item.Id == "webview2"
+                ? "警告：大量 Windows 应用与系统组件依赖 WebView2，卸载后相关界面可能无法打开！"
+                : "警告：卸载后依赖此运行库的游戏或软件可能报错无法启动！";
+            var dlg = new OptConfirmDialog(
+                "卸载 " + item.Name,
+                string.Format("将调用系统注册的官方卸载程序移除：\n{0}（{1}）", item.Name, item.StatusDetail),
+                "已安装",
+                true,
+                "需管理员",
+                "确认卸载",
+                null, warn, false) { Owner = this };
+            dlg.ShowDialog();
+            if (dlg.Choice != OptDialogChoice.Enable) return;
+
+            _optBusy = true;
+            ((TextBlock)btn.Child).Text = "卸载中...";
+            statusLine.Foreground = Theme.Amber;
+            System.Threading.ThreadPool.QueueUserWorkItem(_ =>
+            {
+                string msg;
+                bool ok = RuntimeManager.Uninstall(item, prog =>
+                {
+                    Dispatcher.BeginInvoke(new Action(() => { statusLine.Text = prog; }));
+                }, out msg);
+                Dispatcher.BeginInvoke(new Action(() =>
+                {
+                    _optBusy = false;
+                    AppendLog("[运行库] " + msg);
+                    ShowToast(msg);
+                    RefreshRuntimesUi();
+                    if (!ok)
+                    {
+                        var errDlg = new OptConfirmDialog("运行库卸载提示", msg, "未完成", null, null, "知道了", null, null, false) { Owner = this };
+                        errDlg.ShowDialog();
+                    }
+                }));
+            });
+        }
+
+        private void StartInstallSingleRuntime(RuntimeItemInfo item, TextBlock statusLine, Border btn)
+        {
+            if (_optBusy) { ShowToast("有其他任务正在执行，请稍候"); return; }
+            var dlg = new OptConfirmDialog(
+                (item.Installed ? "修复 / 重装 " : "安装 ") + item.Name,
+                string.Format("{0}\n\n来源：微软官方下载（{1}）\n当前状态：{2}", item.Description, item.DownloadUrl, item.StatusDetail),
+                item.Installed ? "已安装" : "未安装",
+                item.Installed,
+                "需联网/管理员",
+                item.Installed ? "确认重装" : "立即安装",
+                null, null, false) { Owner = this };
+            dlg.ShowDialog();
+            if (dlg.Choice != OptDialogChoice.Enable) return;
+
+            _optBusy = true;
+            ((TextBlock)btn.Child).Text = "执行中...";
+            statusLine.Foreground = Theme.Cyan;
+            System.Threading.ThreadPool.QueueUserWorkItem(_ =>
+            {
+                string msg;
+                bool ok = RuntimeManager.DownloadAndInstall(item, prog =>
+                {
+                    Dispatcher.BeginInvoke(new Action(() => { statusLine.Text = prog; }));
+                }, out msg);
+                Dispatcher.BeginInvoke(new Action(() =>
+                {
+                    _optBusy = false;
+                    AppendLog("[运行库] " + msg);
+                    ShowToast(msg);
+                    RefreshRuntimesUi();
+                    if (!ok)
+                    {
+                        var errDlg = new OptConfirmDialog("运行库安装提示", msg, "未完成", false, null, "知道了", null, null, false) { Owner = this };
+                        errDlg.ShowDialog();
+                    }
+                }));
+            });
+        }
+
+        private void StartInstallMissingRuntimes()
+        {
+            if (_optBusy) { ShowToast("有其他任务正在执行，请稍候"); return; }
+            var missing = _optRuntimeItems.Where(x => !x.Installed).ToList();
+            if (missing.Count == 0) { ShowToast("所有常见运行库均已安装，无需操作"); return; }
+
+            string names = string.Join("\n", missing.Select(m => "• " + m.Name).ToArray());
+            var dlg = new OptConfirmDialog(
+                string.Format("一键安装全部缺失运行库（{0} 项）", missing.Count),
+                "将从微软官方地址依次下载并静默安装以下缺失项：\n\n" + names,
+                "缺失 " + missing.Count + " 项",
+                false, "需联网/管理员",
+                "开始安装", null, null, false) { Owner = this };
+            dlg.ShowDialog();
+            if (dlg.Choice != OptDialogChoice.Enable) return;
+
+            _optBusy = true;
+            _optRuntimeSummaryText.Foreground = Theme.Cyan;
+            System.Threading.ThreadPool.QueueUserWorkItem(_ =>
+            {
+                int okCnt = 0;
+                var errors = new List<string>();
+                for (int i = 0; i < missing.Count; i++)
+                {
+                    var it = missing[i];
+                    int curIdx = i + 1;
+                    string msg;
+                    bool ok = RuntimeManager.DownloadAndInstall(it, prog =>
+                    {
+                        Dispatcher.BeginInvoke(new Action(() =>
+                        {
+                            _optRuntimeSummaryText.Text = string.Format("正在处理 ({0}/{1}) {2}：{3}", curIdx, missing.Count, it.Name, prog);
+                        }));
+                    }, out msg);
+                    if (ok) okCnt++;
+                    else errors.Add("• " + it.Name + "：" + msg);
+                }
+                Dispatcher.BeginInvoke(new Action(() =>
+                {
+                    _optBusy = false;
+                    string summary = errors.Count == 0
+                        ? string.Format("已成功安装全部 {0} 项缺失运行库。", okCnt)
+                        : string.Format("已完成 {0}/{1} 项，失败 {2} 项：\n{3}", okCnt, missing.Count, errors.Count, string.Join("\n", errors.ToArray()));
+                    AppendLog("[运行库] " + summary);
+                    ShowToast(string.Format("运行库安装完成：{0}/{1}", okCnt, missing.Count));
+                    RefreshRuntimesUi();
+                    var resDlg = new OptConfirmDialog("批量安装结果", summary, null, null, null, "知道了", null, null, false) { Owner = this };
+                    resDlg.ShowDialog();
+                }));
+            });
+        }
+
+        private UIElement BuildOptPrivacyPanel()
+        {
+            var outer = new StackPanel();
+
+            // Feedback frequency selector (matches Windows Settings: Privacy > Diagnostics & feedback > Feedback frequency)
+            var fbGrid = new Grid();
+            fbGrid.ColumnDefinitions.Add(new ColumnDefinition { Width = new GridLength(1, GridUnitType.Star) });
+            fbGrid.ColumnDefinitions.Add(new ColumnDefinition { Width = GridLength.Auto });
+
+            var fbLeft = new StackPanel { VerticalAlignment = VerticalAlignment.Center, Margin = new Thickness(0, 0, 14, 0) };
+            fbLeft.Children.Add(new TextBlock
+            {
+                Text = "反馈频率（同步 Windows 设置）",
+                FontSize = 14,
+                FontWeight = FontWeights.SemiBold,
+                Foreground = Theme.TextPrimary
+            });
+            fbLeft.Children.Add(new TextBlock
+            {
+                Text = "选择 Windows 要求你提供反馈的频率，直接读写 HKCU\\Software\\Microsoft\\Siuf\\Rules。",
+                FontSize = 11.5,
+                Foreground = Theme.TextSecondary,
+                TextWrapping = TextWrapping.Wrap,
+                Margin = new Thickness(0, 3, 0, 0)
+            });
+            Grid.SetColumn(fbLeft, 0);
+            fbGrid.Children.Add(fbLeft);
+
+            var fbRight = new StackPanel { Orientation = Orientation.Horizontal, VerticalAlignment = VerticalAlignment.Center };
+            _optFeedbackBox = new ComboBox { Width = 148, VerticalAlignment = VerticalAlignment.Center };
+            foreach (var opt in SystemOptimizer.FeedbackOptions) _optFeedbackBox.Items.Add(opt);
+            _optFeedbackBox.SelectedIndex = 0;
+            _optFeedbackBox.SelectionChanged += (s, e) =>
+            {
+                if (_suppressOptEvents) return;
+                var sel = _optFeedbackBox.SelectedItem as FeedbackOption;
+                if (sel == null) return;
+                string err = SystemOptimizer.SetFeedbackFrequency(sel.Value);
+                if (err != null)
+                {
+                    AppendLog("[系统优化] 反馈频率设置失败: " + err);
+                    ShowToast("反馈频率设置失败: " + err);
+                    SyncFeedbackDropdown();
+                }
+                else
+                {
+                    string msg = "反馈频率已设为: " + sel.Label;
+                    AppendLog("[系统优化] " + msg);
+                    ShowToast(msg);
+                    UpdateOptBackupBadge();
+                }
+            };
+            fbRight.Children.Add(_optFeedbackBox);
+
+            var openSetBtn = UiFactory.MakeButton("系统设置", Theme.BlueColor, () =>
+            {
+                SystemIntegration.OpenProcessSafe("ms-settings:privacy-feedback");
+            });
+            openSetBtn.Margin = new Thickness(8, 0, 0, 0);
+            fbRight.Children.Add(openSetBtn);
+
+            Grid.SetColumn(fbRight, 1);
+            fbGrid.Children.Add(fbRight);
+            outer.Children.Add(UiFactory.MakeCard(fbGrid, new Thickness(18), new Thickness(0, 0, 0, 12)));
+
+            outer.Children.Add(BuildOptTweakCard("隐私与遥测精简", "减少广告追踪、联网搜索建议与不必要的后台驻留，不影响安全防护。", OptCategory.Privacy, null));
+            return outer;
+        }
+
+        private void SyncFeedbackDropdown()
+        {
+            if (_optFeedbackBox == null) return;
+            _suppressOptEvents = true;
+            try
+            {
+                var cur = SystemOptimizer.GetFeedbackFrequency();
+                for (int i = 0; i < _optFeedbackBox.Items.Count; i++)
+                {
+                    var opt = _optFeedbackBox.Items[i] as FeedbackOption;
+                    if (opt != null && opt.Value == cur)
+                    {
+                        _optFeedbackBox.SelectedIndex = i;
+                        break;
+                    }
+                }
+            }
+            finally
+            {
+                _suppressOptEvents = false;
+            }
+        }
+
+        private void RefreshOptimizePage(bool scanCleanup)
+        {
+            _optLoadedOnce = true;
+            UpdateOptBackupBadge();
+
+            // Sync all registry tweak toggles from live Windows state
+            foreach (var tw in _optTweaks)
+            {
+                ModernToggle t;
+                if (_optToggles.TryGetValue(tw.Id, out t))
+                {
+                    bool on = false;
+                    try { on = tw.ReadState(); } catch { }
+                    t.SetCheckedSilent(on);
+                }
+            }
+
+            // Live RAM, DNS, Mouse Throttle, Runtimes & Feedback frequency
+            SyncMouseThrottleUi();
+            SyncFeedbackDropdown();
+            RefreshRuntimesUi();
+            if (_optRamText != null)
+                _optRamText.Text = string.Format("当前可用物理内存: {0:0} MB", SystemOptimizer.GetAvailablePhysicalMb());
+            if (_optDnsText != null)
+                _optDnsText.Text = "当前活动网卡: " + SystemOptimizer.GetActiveNicDnsSummary();
+
+            // Startup items (fast local registry read)
+            _optStartupItems = SystemOptimizer.GetStartupItems();
+            RenderStartupList();
+
+            // Scheduled task count (async so UI stays instant)
+            System.Threading.ThreadPool.QueueUserWorkItem(_ =>
+            {
+                int cnt = SystemOptimizer.GetThirdPartyScheduledTaskCount();
+                Dispatcher.BeginInvoke(new Action(() =>
+                {
+                    if (_optTaskHintText != null)
+                        _optTaskHintText.Text = cnt >= 0
+                            ? string.Format("检测到约 {0} 个第三方计划任务（点击右侧打开「任务计划程序」排查）。", cnt)
+                            : "无法读取计划任务列表。";
+                }));
+            });
+
+            if (scanCleanup) StartCleanupScan();
+        }
+
+        private void UpdateOptBackupBadge()
+        {
+            if (_optBackupBadge != null)
+                _optBackupBadge.Text = string.Format("已备份 {0} 项原始设置", SystemOptimizer.GetBackupCount());
+        }
+
+        // ==================== PAGE 5: DEVICES & SETTINGS ====================
 
         private UIElement BuildSettingsPage()
         {
@@ -2313,11 +3781,35 @@ namespace ThunderControl
             cbStyle.Setters.Add(new Setter(Control.TemplateProperty, tpl));
             Resources.Add(typeof(ComboBox), cbStyle);
 
-            // Clean thin dark ScrollBar style
-            var sbStyle = new Style(typeof(ScrollBar));
-            sbStyle.Setters.Add(new Setter(FrameworkElement.WidthProperty, 6.0));
-            sbStyle.Setters.Add(new Setter(Control.BackgroundProperty, System.Windows.Media.Brushes.Transparent));
-            Resources.Add(typeof(ScrollBar), sbStyle);
+            // Sleek dark overlay-style ScrollBar (no grey arrow buttons, pill thumb expands with cyan highlight)
+            Resources.Add(typeof(ScrollBar), UiFactory.CreateDarkScrollBarStyle());
+
+            // Sleek dark CheckBox style via XamlReader
+            const string cbXaml =
+                "<Style xmlns='http://schemas.microsoft.com/winfx/2006/xaml/presentation' " +
+                "xmlns:x='http://schemas.microsoft.com/winfx/2006/xaml' TargetType='CheckBox'>" +
+                "<Setter Property='Cursor' Value='Hand'/>" +
+                "<Setter Property='Foreground' Value='#ECF2FA'/>" +
+                "<Setter Property='Template'><Setter.Value>" +
+                "<ControlTemplate TargetType='CheckBox'>" +
+                "<StackPanel Orientation='Horizontal' VerticalAlignment='Center'>" +
+                "<Border x:Name='Box' Width='18' Height='18' CornerRadius='5' Background='#0F1623' BorderBrush='#2F405C' BorderThickness='1.5'>" +
+                "<Path x:Name='Mark' Data='M3,9 L7,13 L15,5' Stroke='White' StrokeThickness='2.2' StrokeStartLineCap='Round' StrokeEndLineCap='Round' StrokeLineJoin='Round' Stretch='Uniform' Margin='3' Visibility='Collapsed'/>" +
+                "</Border>" +
+                "<ContentPresenter Margin='6,0,0,0' VerticalAlignment='Center'/>" +
+                "</StackPanel>" +
+                "<ControlTemplate.Triggers>" +
+                "<Trigger Property='IsMouseOver' Value='true'>" +
+                "<Setter TargetName='Box' Property='BorderBrush' Value='#00D4FF'/>" +
+                "</Trigger>" +
+                "<Trigger Property='IsChecked' Value='true'>" +
+                "<Setter TargetName='Box' Property='Background' Value='#00B8E6'/>" +
+                "<Setter TargetName='Box' Property='BorderBrush' Value='#00D4FF'/>" +
+                "<Setter TargetName='Mark' Property='Visibility' Value='Visible'/>" +
+                "</Trigger>" +
+                "</ControlTemplate.Triggers>" +
+                "</ControlTemplate></Setter.Value></Setter></Style>";
+            Resources.Add(typeof(CheckBox), (Style)System.Windows.Markup.XamlReader.Parse(cbXaml));
 
             // Sleek dark Slider style via XamlReader (ensures PART_Track properties bind cleanly)
             const string sliderXaml =
@@ -2341,6 +3833,465 @@ namespace ThunderControl
                 "</ControlTemplate></Thumb.Template></Thumb></Track.Thumb>" +
                 "</Track></Grid></ControlTemplate></Setter.Value></Setter></Style>";
             Resources.Add(typeof(Slider), (Style)System.Windows.Markup.XamlReader.Parse(sliderXaml));
+        }
+    }
+
+    /// <summary>
+    /// Dark themed DNS latency benchmark result dialog prompting the user to switch to the fastest DNS.
+    /// </summary>
+    public sealed class DnsTestDialog : Window
+    {
+        public bool ShouldApply { get; private set; }
+        public DnsPreset RecommendedPreset { get; private set; }
+
+        public DnsTestDialog(List<DnsBenchResult> results, string currentPrimary)
+        {
+            Title = "DNS 延迟测试结果";
+            Width = 520;
+            Height = 420;
+            ResizeMode = ResizeMode.NoResize;
+            WindowStartupLocation = WindowStartupLocation.CenterOwner;
+            Background = Theme.BgBase;
+            FontFamily = Theme.UiFont;
+            Resources.Add(typeof(ScrollBar), UiFactory.CreateDarkScrollBarStyle());
+
+            var best = results.FirstOrDefault(r => r.IsReachable);
+            RecommendedPreset = best != null ? best.Preset : null;
+            bool alreadyUsingBest = best != null && !string.IsNullOrEmpty(currentPrimary) &&
+                string.Equals(currentPrimary.Trim(), best.Preset.Primary.Trim(), StringComparison.OrdinalIgnoreCase);
+
+            var root = new DockPanel { Margin = new Thickness(22, 18, 22, 18) };
+
+            var header = new StackPanel();
+            DockPanel.SetDock(header, Dock.Top);
+            header.Children.Add(new TextBlock
+            {
+                Text = "DNS 延迟测试完成",
+                FontSize = 18,
+                FontWeight = FontWeights.Bold,
+                Foreground = Theme.TextPrimary
+            });
+
+            if (best != null)
+            {
+                string recText = alreadyUsingBest
+                    ? string.Format("当前已在使用延迟最低的 DNS：{0}（平均 {1:0.0} ms）", best.Preset.Name, best.AvgMs)
+                    : string.Format("推荐使用延迟最低的 DNS：{0}（平均 {1:0.0} ms）", best.Preset.Name, best.AvgMs);
+                header.Children.Add(new Border
+                {
+                    Background = Theme.AlphaBrush(Theme.EmeraldColor, 26),
+                    BorderBrush = Theme.AlphaBrush(Theme.EmeraldColor, 110),
+                    BorderThickness = new Thickness(1),
+                    CornerRadius = new CornerRadius(8),
+                    Padding = new Thickness(12, 8, 12, 8),
+                    Margin = new Thickness(0, 10, 0, 12),
+                    Child = new TextBlock
+                    {
+                        Text = recText,
+                        FontSize = 12.5,
+                        FontWeight = FontWeights.SemiBold,
+                        Foreground = Theme.Emerald,
+                        TextWrapping = TextWrapping.Wrap
+                    }
+                });
+            }
+            root.Children.Add(header);
+
+            var footer = new StackPanel { Orientation = Orientation.Horizontal, HorizontalAlignment = HorizontalAlignment.Right, Margin = new Thickness(0, 14, 0, 0) };
+            DockPanel.SetDock(footer, Dock.Bottom);
+            footer.Children.Add(UiFactory.MakeButton(alreadyUsingBest ? "知道了" : "暂不切换", Theme.TextSecondaryColor, () => Close()));
+
+            if (best != null && !alreadyUsingBest)
+            {
+                var applyBtn = UiFactory.MakeButton("立即使用推荐 DNS", Theme.CyanColor, () =>
+                {
+                    ShouldApply = true;
+                    Close();
+                }, true);
+                applyBtn.Margin = new Thickness(10, 0, 0, 0);
+                footer.Children.Add(applyBtn);
+            }
+            root.Children.Add(footer);
+
+            // Results list
+            double maxAvg = results.Where(r => r.IsReachable).Select(r => r.AvgMs).DefaultIfEmpty(100).Max();
+            if (maxAvg < 1) maxAvg = 1;
+
+            var listStack = new StackPanel();
+            for (int i = 0; i < results.Count; i++)
+            {
+                var r = results[i];
+                bool isBest = (best != null && r == best);
+                bool isCurrent = !string.IsNullOrEmpty(currentPrimary) &&
+                    string.Equals(currentPrimary.Trim(), r.Preset.Primary.Trim(), StringComparison.OrdinalIgnoreCase);
+
+                var rowStack = new StackPanel();
+                var topGrid = new Grid();
+                topGrid.ColumnDefinitions.Add(new ColumnDefinition { Width = new GridLength(1, GridUnitType.Star) });
+                topGrid.ColumnDefinitions.Add(new ColumnDefinition { Width = GridLength.Auto });
+
+                var nameRow = new WrapPanel { VerticalAlignment = VerticalAlignment.Center };
+                nameRow.Children.Add(new TextBlock
+                {
+                    Text = string.Format("{0}. {1}", i + 1, r.Preset.Name),
+                    FontSize = 12.5,
+                    FontWeight = isBest ? FontWeights.Bold : FontWeights.SemiBold,
+                    Foreground = isBest ? Theme.TextPrimary : Theme.TextSecondary
+                });
+                if (isBest)
+                {
+                    nameRow.Children.Add(new Border
+                    {
+                        Background = Theme.AlphaBrush(Theme.EmeraldColor, 36),
+                        BorderBrush = Theme.AlphaBrush(Theme.EmeraldColor, 130),
+                        BorderThickness = new Thickness(1),
+                        CornerRadius = new CornerRadius(4),
+                        Padding = new Thickness(5, 1, 5, 1),
+                        Margin = new Thickness(6, 0, 0, 0),
+                        Child = new TextBlock { Text = "最快", FontSize = 10, FontWeight = FontWeights.Bold, Foreground = Theme.Emerald }
+                    });
+                }
+                if (isCurrent)
+                {
+                    nameRow.Children.Add(new Border
+                    {
+                        Background = Theme.AlphaBrush(Theme.CyanColor, 30),
+                        BorderBrush = Theme.AlphaBrush(Theme.CyanColor, 120),
+                        BorderThickness = new Thickness(1),
+                        CornerRadius = new CornerRadius(4),
+                        Padding = new Thickness(5, 1, 5, 1),
+                        Margin = new Thickness(6, 0, 0, 0),
+                        Child = new TextBlock { Text = "当前", FontSize = 10, FontWeight = FontWeights.SemiBold, Foreground = Theme.Cyan }
+                    });
+                }
+                Grid.SetColumn(nameRow, 0);
+                topGrid.Children.Add(nameRow);
+
+                var statText = new TextBlock
+                {
+                    Text = r.IsReachable
+                        ? string.Format("{0:0.0} ms  ({1}/{2})", r.AvgMs, r.SuccessCount, r.TotalRounds)
+                        : "超时",
+                    FontSize = 12,
+                    FontFamily = Theme.MonoFont,
+                    FontWeight = FontWeights.Bold,
+                    Foreground = !r.IsReachable ? Theme.Crimson : (isBest ? Theme.Emerald : (r.AvgMs < 80 ? Theme.Cyan : Theme.Amber)),
+                    VerticalAlignment = VerticalAlignment.Center
+                };
+                Grid.SetColumn(statText, 1);
+                topGrid.Children.Add(statText);
+                rowStack.Children.Add(topGrid);
+
+                // Latency bar
+                double pct = r.IsReachable ? Math.Max(0.06, Math.Min(1.0, r.AvgMs / maxAvg)) : 1.0;
+                var barColor = !r.IsReachable ? Theme.CrimsonColor : (isBest ? Theme.EmeraldColor : (r.AvgMs < 80 ? Theme.CyanColor : Theme.AmberColor));
+                var barTrack = new Grid { Height = 5, Margin = new Thickness(0, 7, 0, 0) };
+                barTrack.Children.Add(new Border { Background = Theme.AlphaBrush(Theme.BorderStrongColor, 90), CornerRadius = new CornerRadius(2.5) });
+                var barFill = new Border
+                {
+                    Background = new SolidColorBrush(barColor),
+                    CornerRadius = new CornerRadius(2.5),
+                    HorizontalAlignment = HorizontalAlignment.Left,
+                    Width = 440 * pct
+                };
+                barTrack.Children.Add(barFill);
+                rowStack.Children.Add(barTrack);
+
+                listStack.Children.Add(new Border
+                {
+                    Background = Theme.BgCard,
+                    BorderBrush = isBest ? Theme.AlphaBrush(Theme.EmeraldColor, 120) : Theme.Border,
+                    BorderThickness = new Thickness(1),
+                    CornerRadius = new CornerRadius(9),
+                    Padding = new Thickness(12, 10, 12, 10),
+                    Margin = new Thickness(0, i == 0 ? 0 : 8, 0, 0),
+                    Child = rowStack
+                });
+            }
+
+            root.Children.Add(new ScrollViewer
+            {
+                Content = listStack,
+                VerticalScrollBarVisibility = ScrollBarVisibility.Auto,
+                HorizontalScrollBarVisibility = ScrollBarVisibility.Disabled
+            });
+
+            Content = root;
+        }
+    }
+
+    /// <summary>
+    /// Built-in read-only PCI MSI & Interrupt Affinity viewer.
+    /// </summary>
+    public sealed class InterruptStatusDialog : Window
+    {
+        public InterruptStatusDialog(List<SystemOptimizer.PciInterruptInfo> items)
+        {
+            Title = "PCI 设备 MSI 与中断亲和状态（只读）";
+            Width = 720;
+            Height = 490;
+            ResizeMode = ResizeMode.CanResize;
+            MinWidth = 600;
+            MinHeight = 360;
+            WindowStartupLocation = WindowStartupLocation.CenterOwner;
+            Background = Theme.BgBase;
+            FontFamily = Theme.UiFont;
+            Resources.Add(typeof(ScrollBar), UiFactory.CreateDarkScrollBarStyle());
+
+            var root = new DockPanel { Margin = new Thickness(20, 16, 20, 16) };
+
+            var header = new StackPanel();
+            DockPanel.SetDock(header, Dock.Top);
+            header.Children.Add(new TextBlock { Text = "PCI 中断与 MSI 状态查看（只读）", FontSize = 17, FontWeight = FontWeights.Bold, Foreground = Theme.TextPrimary });
+            header.Children.Add(new TextBlock
+            {
+                Text = string.Format("共检测到 {0} 个核心 PCI 设备（Display / Net / SCSI / USB / MEDIA），仅读取注册表状态。", items.Count),
+                FontSize = 11.5,
+                Foreground = Theme.TextSecondary,
+                Margin = new Thickness(0, 4, 0, 12)
+            });
+            root.Children.Add(header);
+
+            var footer = new StackPanel { Orientation = Orientation.Horizontal, HorizontalAlignment = HorizontalAlignment.Right, Margin = new Thickness(0, 12, 0, 0) };
+            DockPanel.SetDock(footer, Dock.Bottom);
+            footer.Children.Add(UiFactory.MakeButton("关闭", Theme.CyanColor, () => Close(), true));
+            root.Children.Add(footer);
+
+            var list = new StackPanel();
+            for (int i = 0; i < items.Count; i++)
+            {
+                var it = items[i];
+                var g = new Grid();
+                g.ColumnDefinitions.Add(new ColumnDefinition { Width = new GridLength(1, GridUnitType.Star) });
+                g.ColumnDefinitions.Add(new ColumnDefinition { Width = new GridLength(74) });
+                g.ColumnDefinitions.Add(new ColumnDefinition { Width = new GridLength(90) });
+                g.ColumnDefinitions.Add(new ColumnDefinition { Width = new GridLength(100) });
+
+                var left = new StackPanel { VerticalAlignment = VerticalAlignment.Center, Margin = new Thickness(0, 0, 10, 0) };
+                left.Children.Add(new TextBlock { Text = it.DeviceName, FontSize = 12.5, FontWeight = FontWeights.SemiBold, Foreground = Theme.TextPrimary, TextTrimming = TextTrimming.CharacterEllipsis, ToolTip = it.DeviceName });
+                left.Children.Add(new TextBlock { Text = it.Category, FontSize = 10.5, Foreground = Theme.TextMuted });
+                Grid.SetColumn(left, 0); g.Children.Add(left);
+
+                var msiTb = new TextBlock
+                {
+                    Text = it.MsiSupported ? "MSI 开" : "Line/IRQ",
+                    FontSize = 11.5,
+                    FontWeight = FontWeights.Bold,
+                    Foreground = it.MsiSupported ? Theme.Emerald : Theme.Amber,
+                    VerticalAlignment = VerticalAlignment.Center,
+                    HorizontalAlignment = HorizontalAlignment.Center
+                };
+                Grid.SetColumn(msiTb, 1); g.Children.Add(msiTb);
+
+                var polTb = new TextBlock
+                {
+                    Text = it.PolicyText,
+                    FontSize = 11.5,
+                    Foreground = Theme.TextSecondary,
+                    VerticalAlignment = VerticalAlignment.Center,
+                    HorizontalAlignment = HorizontalAlignment.Center
+                };
+                Grid.SetColumn(polTb, 2); g.Children.Add(polTb);
+
+                var affTb = new TextBlock
+                {
+                    Text = it.AffinityHex,
+                    FontSize = 11,
+                    FontFamily = Theme.MonoFont,
+                    Foreground = Theme.Cyan,
+                    VerticalAlignment = VerticalAlignment.Center,
+                    HorizontalAlignment = HorizontalAlignment.Right
+                };
+                Grid.SetColumn(affTb, 3); g.Children.Add(affTb);
+
+                list.Children.Add(new Border
+                {
+                    Background = Theme.BgCard,
+                    BorderBrush = Theme.Border,
+                    BorderThickness = new Thickness(1),
+                    CornerRadius = new CornerRadius(8),
+                    Padding = new Thickness(12, 8, 12, 8),
+                    Margin = new Thickness(0, i == 0 ? 0 : 6, 0, 0),
+                    Child = g
+                });
+            }
+
+            root.Children.Add(new ScrollViewer { Content = list, VerticalScrollBarVisibility = ScrollBarVisibility.Auto, HorizontalScrollBarVisibility = ScrollBarVisibility.Disabled });
+            Content = root;
+        }
+    }
+
+    public enum OptDialogChoice
+    {
+        Cancel = 0,
+        Enable = 1,
+        Disable = 2
+    }
+
+    /// <summary>
+    /// Sleek dark obsidian/cyan confirmation dialog offering Enable / Disable / Cancel (or Confirm / Cancel).
+    /// </summary>
+    public sealed class OptConfirmDialog : Window
+    {
+        public OptDialogChoice Choice { get; private set; }
+
+        public OptConfirmDialog(
+            string title,
+            string description,
+            string currentStateText,
+            bool? currentEnabled,
+            string hintTag,
+            string enableText,
+            string disableText,
+            string warningText,
+            bool showDisableButton)
+        {
+            Choice = OptDialogChoice.Cancel;
+            Title = title;
+            Width = 460;
+            SizeToContent = SizeToContent.Height;
+            MinHeight = 200;
+            MaxHeight = 520;
+            ResizeMode = ResizeMode.NoResize;
+            WindowStartupLocation = WindowStartupLocation.CenterOwner;
+            Background = Theme.BgBase;
+            FontFamily = Theme.UiFont;
+
+            var root = new StackPanel { Margin = new Thickness(24, 20, 24, 20) };
+
+            // Title row + pills
+            var titleRow = new WrapPanel { VerticalAlignment = VerticalAlignment.Center };
+            titleRow.Children.Add(new TextBlock
+            {
+                Text = title,
+                FontSize = 17,
+                FontWeight = FontWeights.Bold,
+                Foreground = Theme.TextPrimary,
+                TextWrapping = TextWrapping.Wrap,
+                Margin = new Thickness(0, 0, 8, 4)
+            });
+
+            if (!string.IsNullOrEmpty(currentStateText))
+            {
+                var stColor = currentEnabled.HasValue
+                    ? (currentEnabled.Value ? Theme.EmeraldColor : Theme.TextSecondaryColor)
+                    : Theme.CyanColor;
+                titleRow.Children.Add(new Border
+                {
+                    Background = Theme.AlphaBrush(stColor, 30),
+                    BorderBrush = Theme.AlphaBrush(stColor, 120),
+                    BorderThickness = new Thickness(1),
+                    CornerRadius = new CornerRadius(5),
+                    Padding = new Thickness(7, 2, 7, 2),
+                    Margin = new Thickness(0, 0, 6, 4),
+                    Child = new TextBlock
+                    {
+                        Text = currentStateText,
+                        FontSize = 10.5,
+                        FontWeight = FontWeights.SemiBold,
+                        Foreground = new SolidColorBrush(stColor)
+                    }
+                });
+            }
+
+            if (!string.IsNullOrEmpty(hintTag))
+            {
+                titleRow.Children.Add(new Border
+                {
+                    Background = Theme.AlphaBrush(Theme.AmberColor, 30),
+                    BorderBrush = Theme.AlphaBrush(Theme.AmberColor, 120),
+                    BorderThickness = new Thickness(1),
+                    CornerRadius = new CornerRadius(5),
+                    Padding = new Thickness(7, 2, 7, 2),
+                    Margin = new Thickness(0, 0, 0, 4),
+                    Child = new TextBlock
+                    {
+                        Text = hintTag,
+                        FontSize = 10.5,
+                        FontWeight = FontWeights.SemiBold,
+                        Foreground = Theme.Amber
+                    }
+                });
+            }
+            root.Children.Add(titleRow);
+
+            // Description card
+            root.Children.Add(new Border
+            {
+                Background = Theme.BgCard,
+                BorderBrush = Theme.Border,
+                BorderThickness = new Thickness(1),
+                CornerRadius = new CornerRadius(9),
+                Padding = new Thickness(14, 12, 14, 12),
+                Margin = new Thickness(0, 10, 0, 0),
+                Child = new TextBlock
+                {
+                    Text = description,
+                    FontSize = 12.5,
+                    LineHeight = 19,
+                    Foreground = Theme.TextSecondary,
+                    TextWrapping = TextWrapping.Wrap
+                }
+            });
+
+            // Optional warning banner
+            if (!string.IsNullOrEmpty(warningText))
+            {
+                root.Children.Add(new Border
+                {
+                    Background = Theme.AlphaBrush(Theme.AmberColor, 22),
+                    BorderBrush = Theme.AlphaBrush(Theme.AmberColor, 95),
+                    BorderThickness = new Thickness(1),
+                    CornerRadius = new CornerRadius(8),
+                    Padding = new Thickness(12, 8, 12, 8),
+                    Margin = new Thickness(0, 10, 0, 0),
+                    Child = new TextBlock
+                    {
+                        Text = warningText,
+                        FontSize = 11.5,
+                        Foreground = Theme.Amber,
+                        TextWrapping = TextWrapping.Wrap
+                    }
+                });
+            }
+
+            // Action buttons
+            var btnRow = new StackPanel
+            {
+                Orientation = Orientation.Horizontal,
+                HorizontalAlignment = HorizontalAlignment.Right,
+                Margin = new Thickness(0, 18, 0, 0)
+            };
+
+            var cancelBtn = UiFactory.MakeButton("取消", Theme.TextSecondaryColor, () =>
+            {
+                Choice = OptDialogChoice.Cancel;
+                Close();
+            });
+            btnRow.Children.Add(cancelBtn);
+
+            if (showDisableButton && !string.IsNullOrEmpty(disableText))
+            {
+                var offBtn = UiFactory.MakeButton(disableText, Theme.AmberColor, () =>
+                {
+                    Choice = OptDialogChoice.Disable;
+                    Close();
+                }, currentEnabled.HasValue && currentEnabled.Value);
+                offBtn.Margin = new Thickness(10, 0, 0, 0);
+                btnRow.Children.Add(offBtn);
+            }
+
+            var onBtn = UiFactory.MakeButton(enableText ?? "开启", Theme.CyanColor, () =>
+            {
+                Choice = OptDialogChoice.Enable;
+                Close();
+            }, !showDisableButton || !(currentEnabled.HasValue && currentEnabled.Value));
+            onBtn.Margin = new Thickness(10, 0, 0, 0);
+            btnRow.Children.Add(onBtn);
+
+            root.Children.Add(btnRow);
+            Content = root;
+            PreviewKeyDown += (s, e) => { if (e.Key == Key.Escape) { Choice = OptDialogChoice.Cancel; Close(); } };
         }
     }
 }

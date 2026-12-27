@@ -16,7 +16,7 @@ namespace ThunderControlSetup
     public static class SetupCore
     {
         public const string AppName = "ThunderControl";
-        public const string AppVersion = "1.0.1";
+        public const string AppVersion = "1.0.2";
         public const string TaskName = "ThunderControl";
         public const string OfficialTaskName = @"\ControlCenter\ControlCenter";
         private const string UninstallKeyPath = @"SOFTWARE\Microsoft\Windows\CurrentVersion\Uninstall\ThunderControl";
@@ -406,6 +406,32 @@ namespace ThunderControlSetup
             WindowStartupLocation = WindowStartupLocation.CenterScreen;
             Background = new SolidColorBrush(BgBase);
             FontFamily = new FontFamily("Microsoft YaHei UI, Segoe UI, sans-serif");
+            const string sbXaml =
+                "<Style xmlns='http://schemas.microsoft.com/winfx/2006/xaml/presentation' " +
+                "xmlns:x='http://schemas.microsoft.com/winfx/2006/xaml' TargetType='ScrollBar'>" +
+                "<Setter Property='SnapsToDevicePixels' Value='true'/>" +
+                "<Setter Property='OverridesDefaultStyle' Value='true'/>" +
+                "<Setter Property='Background' Value='Transparent'/>" +
+                "<Setter Property='Width' Value='10'/><Setter Property='MinWidth' Value='10'/>" +
+                "<Setter Property='Margin' Value='0,4,2,4'/>" +
+                "<Setter Property='Template'><Setter.Value><ControlTemplate TargetType='ScrollBar'>" +
+                "<Grid Background='Transparent'>" +
+                "<Border x:Name='TrackBg' Width='6' CornerRadius='3' HorizontalAlignment='Center' Background='Transparent'/>" +
+                "<Track x:Name='PART_Track' IsDirectionReversed='true'>" +
+                "<Track.DecreaseRepeatButton><RepeatButton Command='ScrollBar.PageUpCommand' Focusable='False' IsTabStop='False'>" +
+                "<RepeatButton.Template><ControlTemplate TargetType='RepeatButton'><Border Background='Transparent'/></ControlTemplate></RepeatButton.Template></RepeatButton></Track.DecreaseRepeatButton>" +
+                "<Track.IncreaseRepeatButton><RepeatButton Command='ScrollBar.PageDownCommand' Focusable='False' IsTabStop='False'>" +
+                "<RepeatButton.Template><ControlTemplate TargetType='RepeatButton'><Border Background='Transparent'/></ControlTemplate></RepeatButton.Template></RepeatButton></Track.IncreaseRepeatButton>" +
+                "<Track.Thumb><Thumb Cursor='Hand'><Thumb.Template><ControlTemplate TargetType='Thumb'>" +
+                "<Border Background='Transparent'><Border x:Name='ThumbPill' Width='4' CornerRadius='2' HorizontalAlignment='Center' Background='#994E6688'/></Border>" +
+                "<ControlTemplate.Triggers>" +
+                "<Trigger Property='IsMouseOver' Value='true'><Setter TargetName='ThumbPill' Property='Width' Value='6'/><Setter TargetName='ThumbPill' Property='CornerRadius' Value='3'/><Setter TargetName='ThumbPill' Property='Background' Value='#CC00D4FF'/></Trigger>" +
+                "<Trigger Property='IsDragging' Value='true'><Setter TargetName='ThumbPill' Property='Width' Value='6'/><Setter TargetName='ThumbPill' Property='CornerRadius' Value='3'/><Setter TargetName='ThumbPill' Property='Background' Value='#FF00D4FF'/></Trigger>" +
+                "</ControlTemplate.Triggers></ControlTemplate></Thumb.Template></Thumb></Track.Thumb>" +
+                "</Track></Grid>" +
+                "<ControlTemplate.Triggers><Trigger Property='IsMouseOver' Value='true'><Setter TargetName='TrackBg' Property='Background' Value='#382F405C'/></Trigger></ControlTemplate.Triggers>" +
+                "</ControlTemplate></Setter.Value></Setter></Style>";
+            Resources.Add(typeof(System.Windows.Controls.Primitives.ScrollBar), (Style)System.Windows.Markup.XamlReader.Parse(sbXaml));
             try
             {
                 using (var s = System.Reflection.Assembly.GetExecutingAssembly().GetManifestResourceStream("ThunderControl.ico"))
@@ -424,7 +450,7 @@ namespace ThunderControlSetup
 
             root.Children.Add(new TextBlock
             {
-                Text = uninstallMode ? "卸载 ThunderControl" : "ThunderControl v1.0.1",
+                Text = uninstallMode ? "卸载 ThunderControl" : "ThunderControl v1.0.2",
                 FontSize = 21,
                 FontWeight = FontWeights.Bold,
                 Foreground = new SolidColorBrush(TextPri)

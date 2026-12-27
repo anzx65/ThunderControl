@@ -78,5 +78,6 @@ namespace ThunderControl
         public const string IconSettings  = "M12,8 A4,4 0 1,0 12,16 A4,4 0 1,0 12,8 Z M19.4,13 A7.6,7.6 0 0,0 19.4,11 L21.5,9.4 L19.5,5.9 L17,6.9 A7.4,7.4 0 0,0 15.2,5.9 L14.8,3.2 H10.8 L10.4,5.9 A7.4,7.4 0 0,0 8.6,6.9 L6.1,5.9 L4.1,9.4 L6.2,11 A7.6,7.6 0 0,0 6.2,13 L4.1,14.6 L6.1,18.1 L8.6,17.1 A7.4,7.4 0 0,0 10.4,18.1 L10.8,20.8 H14.8 L15.2,18.1 A7.4,7.4 0 0,0 17,17.1 L19.5,18.1 L21.5,14.6 Z";
         public const string IconLock      = "M6,10 V8 A6,6 0 0,1 18,8 V10 H19 A1,1 0 0,1 20,11 V20 A1,1 0 0,1 19,21 H5 A1,1 0 0,1 4,20 V11 A1,1 0 0,1 5,10 Z M8,10 H16 V8 A4,4 0 0,0 8,8 Z";
         public const string IconPower     = "M12,2 V11 M7.05,5.64 A8,8 0 1,0 16.95,5.64";
+        public const string IconOptimize  = "M4,6 H20 V8 H4 Z M4,11 H14 V13 H4 Z M4,16 H10 V18 H4 Z M18,11 L22,15 L18,19 V16 H14 V14 H18 Z";
     }
 }
