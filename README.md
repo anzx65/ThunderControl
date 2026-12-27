@@ -10,6 +10,7 @@
     <img src="https://img.shields.io/badge/Dependencies-Zero-10B981?style=flat-square" alt="Zero Dependencies" />
     <img src="https://img.shields.io/badge/Protocol-ACPI--WMI%20Direct-8B5CF6?style=flat-square" alt="Protocol" />
     <img src="https://img.shields.io/badge/Installer-~1.0%20MB-0EA5E9?style=flat-square" alt="Size" />
+    <img src="https://img.shields.io/badge/License-MIT-F59E0B?style=flat-square" alt="License" />
   </p>
 
   <p>
@@ -309,8 +310,7 @@ bit  7..0  : B (0..255)
 
 ---
 
-## 📄 开源说明
+## 📄 开源协议
 
-- 本项目仅供个人学习与雷神 / 广达模具笔记本日常使用；调整风扇曲线时请确保高负载温度段有足够散热余量。
+- 本项目基于 [MIT License](./LICENSE) 开源，仅供个人学习与雷神 / 广达模具笔记本日常使用；调整风扇曲线时请确保高负载温度段有足够散热余量。
 - 欢迎通过 Issue / Pull Request 反馈你的机型 `SKU`、BIOS 版本与兼容性测试结果。
-- 建议发布到 GitHub 时在仓库根目录添加你选定的开源许可证文件（如 `MIT License`）。
