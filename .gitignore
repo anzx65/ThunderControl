@@ -1,0 +1,12 @@
+# Build & packaging outputs
+bin/
+dist/
+
+# User / editor artifacts
+*.user
+*.suo
+*.log
+.vs/
+.vscode/
+Thumbs.db
+desktop.ini
